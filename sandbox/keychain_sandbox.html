@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Keychain Sandbox</title>
+<style>
+  :root { color-scheme: light; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { background: radial-gradient(120% 90% at 50% 0%, #f1f1f3 0%, #d9d9dd 100%); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #111; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #ui { position: fixed; top: 12px; left: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+        background: rgba(255,255,255,.7); backdrop-filter: blur(8px); padding: 8px; border-radius: 10px; }
+  #ui button { font: inherit; padding: 6px 10px; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; }
+  #ui button:hover { background: #f4f4f4; }
+  #ui button.on { background: #111; color: #fff; }
+  #scrub { width: 220px; display: none; }
+  #ui label { display: flex; gap: 6px; align-items: center; } #calm { width: 90px; }
+  #status { opacity: .7; min-width: 90px; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <button id="rec" title="R">● Record</button>
+  <button id="kick" title="K">Kick</button>
+  <button id="live" title="L">Live</button>
+  <button id="dl">Download JSON</button>
+  <label title="Damping: higher = less jiggle">Calm <input id="calm" type="range" min="1" max="6" step="0.1" value="4"></label>
+  <input id="scrub" type="range" min="0" max="0" value="0">
+  <span id="status">live</span>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import RAPIER from '@dimforge/rapier3d-compat';
+
+await RAPIER.init();
+
+/* ------------------------------------------------------------------ *
+ * 1. CONFIG. Everything you tune lives here.
+ *    Units are meters. A 0.55 m pendulum swings with T ~ 1.5 s,
+ *    which matches what I measured on butter.video's hero (~1.4-1.5 s).
+ * ------------------------------------------------------------------ */
+const CFG = {
+  fps: 60,                 // fixed physics step, also the bake rate
+  gravity: -18,           // stronger than Earth = snappier, matches the ~1.5 s swing I measured
+  ringR: 0.34, ringY: 2.4,
+  linkLen: 0.10,           // center-to-center spacing between chain links
+  linkDamp: [0.40, 0.50],  // [linear, angular]
+  charmDamp: [0.70, 1.30],
+  ringDamp: [0.30, 2.00],
+  zSpring: 5,              // pulls everything toward the z=0 plane (keeps it camera-facing)
+  cursorR: 0.20,           // size of the invisible cursor collider
+  cursorLerp: 0.35,        // how snappy the cursor collider follows the mouse
+  solverIters: 12,
+  restitution: 0.0,        // bounciness of charm-vs-charm hits
+  ringFacing: 25,          // soft pull keeping the ring facing the camera (hard-locking its axes made the solver explode)
+  ringMass: 0.06,          // real ring inertia: a thin hoop is much harder to spin than the little ball collider implies
+  laneSpring: true,        // each charm is pulled toward its OWN depth lane instead of all collapsing to z=0
+  cursorMaxSpeed: 4,       // m/s cap on the cursor collider (a fast flick used to launch charms)
+  maxAngVel: 7,            // rad/s cap: stops light parts from fluttering/spinning like crazy
+  maxLinVel: 5,            // m/s cap
+  calm: 4.0,               // damping multiplier (live slider). Higher = less jiggle. 1 = floaty/jiggly, 4 = settles in ~3 s, 6 = syrupy
+  substeps: 2              // physics substeps per 60 fps frame: keeps joints tight
+};
+Object.assign(CFG, window.__CFG_OVERRIDE || {});   // test hook
+const STEP = 1 / CFG.fps;
+
+/* ------------------------------------------------------------------ *
+ * 2. RENDERER + SCENE. Transparent canvas so it composites over anything
+ * ------------------------------------------------------------------ */
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+// Studio-style reflections. On the real site this is an HDRI (city.jpg); RoomEnvironment is a free stand-in.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 50);
+camera.position.set(0, 1.7, 4.6);
+camera.lookAt(0, 1.7, 0);
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+});
+
+/* ------------------------------------------------------------------ *
+ * 3. MATERIALS: PBR is 80% of why the real one looks expensive
+ * ------------------------------------------------------------------ */
+const M = {
+  chrome: new THREE.MeshPhysicalMaterial({ color: 0xdfe3ea, metalness: 1, roughness: 0.12 }),
+  steel:  new THREE.MeshPhysicalMaterial({ color: 0xb9bcc2, metalness: 1, roughness: 0.28 }),
+  brass:  new THREE.MeshPhysicalMaterial({ color: 0xc8b48a, metalness: 1, roughness: 0.22 }),
+  black:  new THREE.MeshPhysicalMaterial({ color: 0x151517, metalness: 0.2, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1 }),
+  pink:   new THREE.MeshPhysicalMaterial({ color: 0xff2bd6, metalness: 0.85, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08 }),
+  green:  new THREE.MeshPhysicalMaterial({ color: 0x14d11c, metalness: 0.1, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.1 })
+};
+
+/* ------------------------------------------------------------------ *
+ * 4. GEOMETRY HELPERS (procedural placeholders)
+ *    To use real models: GLTFLoader + DRACOLoader, then return the loaded
+ *    scene from build() and keep anchorY/collider the same. See README notes.
+ * ------------------------------------------------------------------ */
+function rrectShape(w, h, r) {
+  const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
+  s.moveTo(x + r, y);
+  s.lineTo(x + w - r, y);         s.absarc(x + w - r, y + r, r, -Math.PI / 2, 0);
+  s.lineTo(x + w, y + h - r);     s.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2);
+  s.lineTo(x + r, y + h);         s.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
+  s.lineTo(x, y + r);             s.absarc(x + r, y + r, r, Math.PI, 1.5 * Math.PI);
+  return s;
+}
+function hole(shape, cx, cy, r) {
+  const p = new THREE.Path(); p.absarc(cx, cy, r, 0, Math.PI * 2, true); shape.holes.push(p);
+}
+function extrude(shape, depth, bevel = 0.012) {
+  const g = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 4, curveSegments: 28
+  });
+  g.translate(0, 0, -depth / 2);
+  return g;
+}
+const lug = (y, mat = M.steel) => {      // tiny eyelet the chain threads through
+  const m = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.009, 10, 24), mat);
+  m.position.y = y; return m;
+};
+
+/* ------------------------------------------------------------------ *
+ * 5. CHARM DEFINITIONS
+ *    anchorY  = where the chain attaches, in the charm's local space
+ *    collider = simple physics shape (physics never uses the pretty mesh)
+ *    links    = chain length for this branch
+ * ------------------------------------------------------------------ */
+const CHARMS = [
+  { name: 'tag', links: 3, angle: -18, z: -0.17, anchorY: 0.16,
+    build() {
+      const g = new THREE.Group();
+      const s = rrectShape(0.42, 0.46, 0.08); hole(s, 0, 0.16, 0.028);
+      g.add(new THREE.Mesh(extrude(s, 0.07), M.black));
+      const inset = new THREE.Mesh(extrude(rrectShape(0.26, 0.26, 0.05), 0.02, 0.006), M.chrome);
+      inset.position.set(0, -0.05, 0.05); g.add(inset);
+      return g;
+    },
+    collider: (RA) => RA.ColliderDesc.cuboid(0.21, 0.23, 0.045) },
+
+  { name: 'barrel', links: 5, angle: 0, z: 0.17, anchorY: 0.235,
+    build() {
+      const g = new THREE.Group();
+      const s = new THREE.Shape(); s.absarc(0, 0, 0.2, 0, Math.PI * 2, false); hole(s, 0, 0, 0.13);
+      g.add(new THREE.Mesh(extrude(s, 0.22, 0.01), M.brass));
+      g.add(lug(0.235));
+      return g;
+    },
+    collider: (RA) => RA.ColliderDesc.ball(0.19) },
+
+  { name: 'capsule', links: 2, angle: 18, z: 0.0, anchorY: 0.26,
+    build() {
+      const g = new THREE.Group();
+      const c = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.3, 10, 28), M.pink);
+      c.scale.z = 0.55; g.add(c); g.add(lug(0.26));
+      return g;
+    },
+    collider: (RA) => RA.ColliderDesc.capsule(0.15, 0.09) },
+
+  { name: 'key', links: 6, angle: 36, z: -0.10, anchorY: 0.07,
+    build() {
+      const g = new THREE.Group();
+      const head = new THREE.Shape(); head.absarc(0, 0, 0.13, 0, Math.PI * 2, false); hole(head, 0, 0.07, 0.025);
+      g.add(new THREE.Mesh(extrude(head, 0.03, 0.008), M.steel));
+      const b = new THREE.Shape();
+      [[-.035,-.05],[-.035,-.45],[.035,-.45],[.035,-.40],[.075,-.37],[.075,-.31],[.035,-.28],
+       [.035,-.24],[.075,-.21],[.075,-.15],[.035,-.12],[.035,-.05]].forEach(([x, y], i) => i ? b.lineTo(x, y) : b.moveTo(x, y));
+      g.add(new THREE.Mesh(extrude(b, 0.03, 0.006), M.steel));
+      return g;
+    },
+    collider: (RA) => RA.ColliderDesc.cuboid(0.1, 0.27, 0.02).setTranslation(0, -0.17, 0) },
+
+  { name: 'bar', links: 4, angle: -36, z: 0.08, anchorY: 0.28,
+    build() {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(new RoundedBoxGeometry(0.09, 0.5, 0.09, 4, 0.025), M.green));
+      g.add(lug(0.28));
+      return g;
+    },
+    collider: (RA) => RA.ColliderDesc.cuboid(0.045, 0.25, 0.045) }
+];
+
+/* ------------------------------------------------------------------ *
+ * 6. PHYSICS WORLD
+ * ------------------------------------------------------------------ */
+const world = new RAPIER.World({ x: 0, y: CFG.gravity, z: 0 });
+world.timestep = STEP / CFG.substeps;
+try { world.integrationParameters.numSolverIterations = CFG.solverIters; } catch (e) {}
+
+// collision groups: (membership << 16) | filter
+const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0004);  // charms hit charms + cursor
+const G_CURSOR = (0x0004 << 16) | 0x0001;              // cursor hits charms only
+const G_NONE   = 0x00000000;                           // ring + links: mass only, no contacts
+
+const parts = [];                        // every body we bake: {name, body, obj}
+function addPart(name, body, obj, zt) { scene.add(obj); parts.push({ name, body, obj, zt }); return body; }
+
+const dampBase = [];                       // [body, linear, angular] so the slider can rescale live
+function dyn(x, y, z, [ld, ad]) {
+  const b = world.createRigidBody(
+    RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z)
+      .setLinearDamping(ld * CFG.calm).setAngularDamping(ad * CFG.calm).setCanSleep(false));
+  dampBase.push([b, ld, ad]);
+  return b;
+}
+const joint = (b1, a1, b2, a2) =>
+  world.createImpulseJoint(RAPIER.JointData.spherical(a1, a2), b1, b2, true);
+
+// Anchor (fixed): the hook the whole thing hangs from
+const ringCY = CFG.ringY, R = CFG.ringR;
+const anchor = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, ringCY + R, 0));
+
+// Main ring
+const ringBody = dyn(0, ringCY, 0, CFG.ringDamp);
+world.createCollider(RAPIER.ColliderDesc.ball(0.08).setDensity(20).setCollisionGroups(G_NONE), ringBody);
+{ // thin hoop inertia: Ix = Iy = m R^2 / 2, Iz = m R^2
+  const m = CFG.ringMass, I = m * R * R;
+  ringBody.setAdditionalMassProperties(m, { x: 0, y: 0, z: 0 }, { x: I / 2, y: I / 2, z: I }, { x: 0, y: 0, z: 0, w: 1 }, true);
+}
+joint(anchor, { x: 0, y: 0, z: 0 }, ringBody, { x: 0, y: R, z: 0 });
+const RING_TUBE = 0.024;
+addPart('ring', ringBody, new THREE.Mesh(new THREE.TorusGeometry(R, RING_TUBE, 18, 80), M.chrome));
+
+// Branches: ring -> link -> link -> ... -> charm
+// The FIRST link of every chain really threads the main ring: the ring tube passes through the link's
+// hole, so its joint anchor sits inside the loop (threadOff above the link center), not on its top edge.
+// Alternating links are rotated 90 degrees so each loop passes through the one above it.
+const LINK = { a: 0.046, r: 0.011, s: 1.45 };               // loop half-width, tube radius, vertical stretch
+const innerTop = LINK.a * LINK.s - LINK.r;                  // top of the hole, measured from link center
+const threadOff = innerTop - RING_TUBE;                     // where the ring tube sits inside the hole
+const mkLink = () => { const g = new THREE.TorusGeometry(LINK.a, LINK.r, 10, 28); g.scale(1, LINK.s, 1); return g; };
+const linkGeoFlat = mkLink();                               // loop faces the camera
+const linkGeoSide = mkLink().rotateY(Math.PI / 2);          // loop edge-on: this is the one that wraps the ring
+
+const _q = new THREE.Quaternion(), _off = new THREE.Vector3();
+for (const c of CHARMS) {
+  const th = THREE.MathUtils.degToRad(c.angle);
+  const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
+  // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
+  const run = threadOff + (c.links - 1) * CFG.linkLen + CFG.linkLen / 2 + c.anchorY;
+  const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
+  _q.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi)));
+  const qd = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
+
+  let prevBody = ringBody, prevAnchor = att;
+  const P = new THREE.Vector3(att.x, ringCY + att.y, 0);                 // world position of the current attach point
+  const half = CFG.linkLen / 2;
+
+  for (let i = 0; i < c.links; i++) {
+    const top = i === 0 ? threadOff : half;                              // link-local y of the joint above it
+    _off.set(0, top, 0).applyQuaternion(_q);
+    const lb = dyn(P.x - _off.x, P.y - _off.y, P.z - _off.z, CFG.linkDamp);
+    lb.setRotation(qd, true);
+    world.createCollider(RAPIER.ColliderDesc.ball(0.03).setDensity(130).setCollisionGroups(G_NONE), lb);
+    joint(prevBody, prevAnchor, lb, { x: 0, y: top, z: 0 });
+    addPart(`${c.name}_l${i}`, lb, new THREE.Mesh(i % 2 === 0 ? linkGeoSide : linkGeoFlat, M.steel));
+    prevBody = lb; prevAnchor = { x: 0, y: -half, z: 0 };
+    P.set(P.x - _off.x, P.y - _off.y, P.z - _off.z);                     // link center
+    P.add(_off.set(0, -half, 0).applyQuaternion(_q));                    // -> its bottom joint
+  }
+
+  const cb = dyn(P.x, P.y - c.anchorY, P.z, CFG.charmDamp);
+  world.createCollider(c.collider(RAPIER).setDensity(3).setCollisionGroups(G_CHARM).setRestitution(CFG.restitution).setFriction(0.4), cb);
+  joint(prevBody, prevAnchor, cb, { x: 0, y: c.anchorY, z: 0 });
+  addPart(c.name, cb, c.build(), c.z);
+}
+
+// Cursor: an invisible kinematic ball that chases the mouse and shoves charms around
+const cursorBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -10, 0));
+world.createCollider(RAPIER.ColliderDesc.ball(CFG.cursorR).setCollisionGroups(G_CURSOR), cursorBody);
+
+/* ------------------------------------------------------------------ *
+ * 7. POINTER -> WORLD (ray vs. z=0 plane)
+ * ------------------------------------------------------------------ */
+const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const ndc = new THREE.Vector2(), hit = new THREE.Vector3();
+const _cd = new THREE.Vector3();
+const cursorTarget = new THREE.Vector3(0, -10, 0), cursorPos = new THREE.Vector3(0, -10, 0);
+addEventListener('pointermove', e => {
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  if (ray.ray.intersectPlane(plane, hit)) cursorTarget.copy(hit);
+});
+document.addEventListener('pointerleave', () => cursorTarget.set(0, -10, 0));
+
+/* ------------------------------------------------------------------ *
+ * 8. FIXED-STEP SIM + RECORD/REPLAY
+ *    Live mode = real physics. Replay mode = pure lookup by frame index,
+ *    i.e. STATELESS. That is exactly what a Butter block needs.
+ * ------------------------------------------------------------------ */
+const rec = { on: false, frames: [] };
+let mode = 'live', replayIdx = 0, replayT = 0, playing = true;
+
+function snapshot() {
+  const a = new Float32Array(parts.length * 7);
+  parts.forEach((p, i) => {
+    const t = p.body.translation(), q = p.body.rotation();
+    a[i*7] = t.x; a[i*7+1] = t.y; a[i*7+2] = t.z; a[i*7+3] = q.x; a[i*7+4] = q.y; a[i*7+5] = q.z; a[i*7+6] = q.w;
+  });
+  return a;
+}
+function applyFrame(f) {
+  parts.forEach((p, i) => {
+    p.obj.position.set(f[i*7], f[i*7+1], f[i*7+2]);
+    p.obj.quaternion.set(f[i*7+3], f[i*7+4], f[i*7+5], f[i*7+6]);
+  });
+}
+function syncFromPhysics() {
+  parts.forEach(p => {
+    const t = p.body.translation(), q = p.body.rotation();
+    p.obj.position.set(t.x, t.y, t.z); p.obj.quaternion.set(q.x, q.y, q.z, q.w);
+  });
+}
+
+function clampVelocities() {                    // velocity caps = the anti-jiggle / anti-launch safety net
+  for (const p of parts) {
+    const b = p.body, w = b.angvel(), v = b.linvel();
+    const wl = Math.hypot(w.x, w.y, w.z), vl = Math.hypot(v.x, v.y, v.z);
+    if (wl > CFG.maxAngVel) { const k = CFG.maxAngVel / wl; b.setAngvel({ x: w.x * k, y: w.y * k, z: w.z * k }, true); }
+    if (vl > CFG.maxLinVel) { const k = CFG.maxLinVel / vl; b.setLinvel({ x: v.x * k, y: v.y * k, z: v.z * k }, true); }
+  }
+}
+
+const _qq = new THREE.Quaternion(), _eu = new THREE.Euler();
+function keepRingFacing() {
+  const q = ringBody.rotation(), w = ringBody.angvel();
+  _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
+  const k = CFG.ringFacing * STEP;
+  ringBody.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);   // pitch/yaw only; in-plane swing untouched
+}
+
+function stepSim() {
+  // cursor chases the mouse; the engine derives its velocity from the motion
+  _cd.copy(cursorTarget).sub(cursorPos).multiplyScalar(CFG.cursorLerp);
+  const cmax = CFG.cursorMaxSpeed * STEP;
+  if (_cd.length() > cmax) _cd.setLength(cmax);
+  cursorPos.add(_cd);
+  cursorBody.setNextKinematicTranslation({ x: cursorPos.x, y: cursorPos.y, z: cursorPos.z });
+  // soft pull toward z=0 so it stays facing camera (collisions can still push it off)
+  for (const p of parts) {
+    const b = p.body, z = b.translation().z;
+    let target = 0;
+    if (CFG.laneSpring) { if (p.zt === undefined) continue; target = p.zt; }   // only charms are lane-pulled
+    b.applyImpulse({ x: 0, y: 0, z: -(z - target) * CFG.zSpring * STEP * b.mass() }, true);
+  }
+  keepRingFacing();
+  for (let s = 0; s < CFG.substeps; s++) { clampVelocities(); world.step(); }
+  clampVelocities();
+  if (rec.on) rec.frames.push(snapshot());
+}
+
+function kick() {
+  for (const p of parts) {
+    if (!CHARMS.some(c => c.name === p.name)) continue;
+    const m = p.body.mass();
+    p.body.applyImpulse({ x: (Math.random() - .5) * 1.2 * m, y: Math.random() * .4 * m, z: (Math.random() - .5) * .8 * m }, true);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 9. UI
+ * ------------------------------------------------------------------ */
+const $ = id => document.getElementById(id);
+const recBtn = $('rec'), scrub = $('scrub'), status = $('status');
+
+function startRecord() {
+  mode = 'live'; scrub.style.display = 'none';
+  rec.frames = []; rec.on = true; recBtn.classList.add('on'); recBtn.textContent = '■ Stop';
+}
+function stopRecord() {
+  rec.on = false; recBtn.classList.remove('on'); recBtn.textContent = '● Record';
+  if (rec.frames.length) enterReplay();
+}
+function enterReplay() {
+  mode = 'replay'; replayT = 0; replayIdx = 0; playing = true;
+  scrub.max = rec.frames.length - 1; scrub.value = 0; scrub.style.display = 'block';
+}
+const calmEl = $('calm'); calmEl.value = CFG.calm;
+calmEl.oninput = () => {
+  CFG.calm = +calmEl.value;
+  for (const [b, ld, ad] of dampBase) { b.setLinearDamping(ld * CFG.calm); b.setAngularDamping(ad * CFG.calm); }
+};
+recBtn.onclick = () => rec.on ? stopRecord() : startRecord();
+$('kick').onclick = kick;
+$('live').onclick = () => { mode = 'live'; scrub.style.display = 'none'; };
+scrub.oninput = () => { playing = false; replayIdx = +scrub.value; replayT = replayIdx / CFG.fps; };
+scrub.onchange = () => { playing = true; };
+$('dl').onclick = () => {
+  if (!rec.frames.length) return alert('Record something first (R)');
+  const data = {
+    fps: CFG.fps, parts: parts.map(p => p.name),
+    frames: rec.frames.map(f => Array.from(f, v => Math.round(v * 1e4) / 1e4))
+  };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+  a.download = 'keychain_bake.json'; a.click();
+};
+addEventListener('keydown', e => {
+  if (e.key === 'r' || e.key === 'R') recBtn.click();
+  if (e.key === 'k' || e.key === 'K') kick();
+  if (e.key === 'l' || e.key === 'L') $('live').click();
+});
+
+/* ------------------------------------------------------------------ *
+ * 10. LOOP
+ * ------------------------------------------------------------------ */
+let last = performance.now(), acc = 0;
+renderer.setAnimationLoop(now => {
+  const dt = Math.min((now - last) / 1000, 0.1); last = now;
+  if (mode === 'replay') {
+    if (playing) { replayT += dt; replayIdx = Math.floor(replayT * CFG.fps) % rec.frames.length; scrub.value = replayIdx; }
+    applyFrame(rec.frames[replayIdx]);
+    status.textContent = `replay ${replayIdx}/${rec.frames.length - 1}`;
+  } else {
+    acc += dt;
+    while (acc >= STEP) { stepSim(); acc -= STEP; }
+    syncFromPhysics();
+    status.textContent = rec.on ? `● rec ${rec.frames.length}f (${(rec.frames.length / CFG.fps).toFixed(1)}s)` : 'live';
+  }
+  renderer.render(scene, camera);
+});
+
+// Debug / test hook
+window.__kc = { camera, world, parts, CFG, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); renderer.render(scene, camera); },
+                setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
+</script>
+</body>
+</html>
