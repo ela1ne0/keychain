@@ -66,6 +66,7 @@ const remoteRaw = new THREE.Box3().setFromObject(remoteGLTF.scene);
 const earModelH = earbudRaw.max.y - earbudRaw.min.y;
 const earModelW = earbudRaw.max.x - earbudRaw.min.x;
 const remoteBottomY = remoteRaw.min.y;   // cord leaves the bottom of the remote, ≈ -2.3
+const remoteTopY = remoteRaw.max.y;       // cord enters the top of the remote
 
 /* ------------------------------------------------------------------ *
  * 1. CONFIG. Everything you tune lives here.
@@ -394,16 +395,51 @@ function buildEarbuds() {
     parent.add(mesh);
     return mesh;
   }
-  function ellipsePts(n, place) {
+  let topLoopMesh = null;
+  // Two strands, not a stem. Rebuilt at spawn once the cord scale is known.
+  function buildTopLoop() {
+    if (topLoopMesh) { loopGroup.remove(topLoopMesh); topLoopMesh.geometry.dispose(); }
+    const ks = knotScale;
+    const cordW = CORD * ks;
+    const gapW = 0.008;
+    const clear = 2 * RING_TUBE + 2 * cordW + gapW;
+    const hz = (clear / 2 + cordW) / ks;
+    const hx = 2 * CORD;
+    const span = Math.hypot(hx, hz);
+    const crown = loopRy;
+    const arcCY = crown - span;
+    const entryX = 0.044;
+    const entryY = knotVis + 0.040;
+    const buryX = 0.012;
+    const buryY = knotVis + 0.014;
+    const safeY = (crown - CORD) - (2 * RING_TUBE) / ks - 0.02;
     const pts = [];
-    for (let i = 0; i < n; i++) place(i / n * Math.PI * 2, pts);
-    return pts;
+    function leg(side) {
+      const out = [];
+      out.push(new THREE.Vector3(side * buryX, buryY, 0));
+      out.push(new THREE.Vector3(side * entryX, entryY, 0));
+      const yParallel = entryY + 0.055;
+      out.push(new THREE.Vector3(side * (entryX * 0.55 + hx * 0.45), entryY + 0.028, 0));
+      out.push(new THREE.Vector3(side * hx, yParallel, 0));
+      for (let y = yParallel + 0.02; y < safeY - 0.03; y += 0.02) {
+        out.push(new THREE.Vector3(side * hx, y, 0));
+      }
+      out.push(new THREE.Vector3(side * hx, safeY, side * hz * 0.45));
+      out.push(new THREE.Vector3(side * hx, arcCY, side * hz));
+      return out;
+    }
+    const left = leg(-1);
+    const right = leg(1);
+    pts.push(...left);
+    const arcN = 16;
+    for (let i = 1; i < arcN; i++) {
+      const a = Math.PI - (i / arcN) * Math.PI;
+      pts.push(new THREE.Vector3(Math.cos(a) * hx, arcCY + Math.sin(a) * span, Math.cos(a) * hz));
+    }
+    pts.push(...right.reverse());
+    topLoopMesh = tube(pts, false, loopGroup);
+    knotJoin.set(0, entryY, 0);
   }
-
-  // Top loop: its own body, edge-on in the YZ plane (hole along X) so the ring tube passes through.
-  tube(ellipsePts(36, (t, pts) => {
-    pts.push(new THREE.Vector3(0, Math.cos(t) * loopRy, Math.sin(t) * loopRz));
-  }), true, loopGroup);
 
   // (3,4) Turk's head: flat 4-lobe rosette in the XY plane. Lobes land on the diagonals
   // so the four cords leave between them (up, down, left, right).
@@ -417,14 +453,6 @@ function buildEarbuds() {
   core.scale.z = 0.016 / 0.026;
   core.position.y = knotVis;
   bow.add(core);
-
-  // Neck: straight down the Y axis from the bottom of the top loop into the knot.
-  {
-    const y0 = -loopRy, y1 = knotJoin.y;
-    const neckMesh = new THREE.Mesh(new THREE.CylinderGeometry(CORD, CORD, y0 - y1, 12), cordMat);
-    neckMesh.position.set(0, (y0 + y1) / 2, 0);
-    loopGroup.add(neckMesh);
-  }
 
   // Side loops. Open curves: both ends buried in the core, the rest a round oval.
   function bowLoop(side, grow) {
@@ -485,13 +513,14 @@ function buildEarbuds() {
   function updateCords() {
     bow.updateWorldMatrix(true, false);
     for (const c of cordVisuals) {
-      const pts = c.points();
-      if (pts.length < 2) continue;
-      const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
-      const geo = new THREE.TubeGeometry(curve, 96, cordRadius, 12, false);
-      const old = c.mesh.geometry;
-      c.mesh.geometry = geo;
-      if (old) old.dispose();
+      c.spans().forEach((pts, i) => {
+        if (!pts || pts.length < 2) return;
+        const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+        const geo = new THREE.TubeGeometry(curve, 64, cordRadius, 12, false);
+        const old = c.meshes[i].geometry;
+        c.meshes[i].geometry = geo;
+        if (old) old.dispose();
+      });
     }
   }
 
@@ -530,6 +559,7 @@ function buildEarbuds() {
     loopGroup.scale.setScalar(knotScale);
     cordRadius = CORD * knotScale;
     threadLen = (loopRy - CORD) * knotScale - RING_TUBE;
+    buildTopLoop();
     const knotW = knotW0 * knotScale;
     bow.updateWorldMatrix(true, true);
     const loopW = new THREE.Box3().setFromObject(sideLoopR).getSize(new THREE.Vector3()).x;
@@ -640,30 +670,53 @@ function buildEarbuds() {
       g.userData.kind = 'ear';
       return g;
     }
+    function matInfo(m, meshName) {
+      return {
+        mesh: meshName,
+        name: m ? m.name : null,
+        type: m ? m.type : null,
+        transparent: m ? m.transparent : null,
+        opacity: m ? m.opacity : null,
+        transmission: m ? m.transmission : null,
+        alphaTest: m ? m.alphaTest : null,
+        depthWrite: m ? m.depthWrite : null,
+        depthTest: m ? m.depthTest : null,
+        side: m ? m.side : null,
+        blending: m ? m.blending : null,
+        sharedCord: m === cordMat
+      };
+    }
     function styleRemote(root) {
-      const bodyColor = new THREE.Color(0xf6f5f1);
-      const buttonColor = new THREE.Color(0x8e8b86);
+      const before = [];
       root.traverse(o => {
         if (!o.isMesh) return;
         const list = Array.isArray(o.material) ? o.material : [o.material];
-        const styled = list.map(src => {
-          const m = src.clone();
-          m.transparent = false;
-          m.opacity = 1;
-          m.depthWrite = true;
-          m.alphaMap = null;
-          m.alphaTest = 0;
-          m.transmission = 0;
-          m.transmissionMap = null;
-          const button = /button/i.test(o.name || '') || /button/i.test(m.name || '');
-          m.color.copy(button ? buttonColor : bodyColor);
-          m.roughness = 0.3;
-          m.metalness = 0;
-          m.needsUpdate = true;
-          return m;
-        });
-        o.material = styled.length === 1 ? styled[0] : styled;
+        list.forEach(m => before.push(matInfo(m, o.name)));
       });
+      console.log('remote materials before', before);
+      const after = [];
+      root.traverse(o => {
+        if (!o.isMesh) return;
+        const srcList = Array.isArray(o.material) ? o.material : [o.material];
+        const button = srcList.some(m => /button/i.test(o.name || '') || /button/i.test((m && m.name) || ''));
+        const m = new THREE.MeshStandardMaterial({
+          color: button ? 0xd9d6d0 : 0xf6f4f0,
+          roughness: 0.35,
+          metalness: 0,
+          transparent: false,
+          opacity: 1,
+          depthWrite: true,
+          depthTest: true,
+          side: THREE.FrontSide,
+          alphaTest: 0
+        });
+        m.needsUpdate = true;
+        o.material = m;
+        o.renderOrder = 0;
+        after.push(matInfo(m, o.name));
+      });
+      console.log('remote materials after', after);
+      metrics.remoteMaterials = { before, after };
     }
     function makeRemote() {
       const g = cloneModel(remoteGLTF.scene);
@@ -726,24 +779,36 @@ function buildEarbuds() {
           yTop = y - half;
         }
       });
-      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), cordMat);
-      mesh.frustumCulled = false;
-      scene.add(mesh);
       const key = side < 0 ? 'L' : 'R';
+      const hasRemote = specs.some(sp => sp.kind === 'remote');
+      function cordMesh() {
+        const mesh = new THREE.Mesh(new THREE.BufferGeometry(), cordMat);
+        mesh.frustumCulled = false;
+        scene.add(mesh);
+        return mesh;
+      }
+      const meshes = [cordMesh()];
+      if (hasRemote) meshes.push(cordMesh());
       cordVisuals.push({
-        mesh,
-        points: () => {
+        meshes,
+        spans: () => {
           const p0 = knotLocal[key].clone();
           bow.localToWorld(p0);
-          const pts = [p0];
+          const upper = [p0];
+          const lower = [];
+          let dest = upper;
           objs.forEach(o => {
-            pts.push(o.position.clone());
             if (o.userData.kind === 'remote') {
-              o.updateWorldMatrix(true, false);
-              pts.push(o.localToWorld(new THREE.Vector3(0, remoteBottomY, 0)));
+              o.updateWorldMatrix(true, true);
+              const inset = cordRadius / remoteScale;
+              dest.push(o.localToWorld(new THREE.Vector3(0, remoteTopY - inset, 0)));
+              dest = lower;
+              dest.push(o.localToWorld(new THREE.Vector3(0, remoteBottomY + inset, 0)));
+            } else {
+              dest.push(o.position.clone());
             }
           });
-          return pts;
+          return hasRemote ? [upper, lower] : [upper];
         }
       });
     }
