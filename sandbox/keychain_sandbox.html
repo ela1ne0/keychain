@@ -339,6 +339,289 @@ function buildSketchbook() {
 const sketchbook = buildSketchbook();
 
 /* ------------------------------------------------------------------ *
+ * 4c. KNOTTED EARBUDS. The bow hangs on the main ring by its top loop.
+ *     Sketch units, +Y up, origin at the top-loop hole. Scaled so the
+ *     full hang (loop top → earbud bottom) is 1.6× the old green bar.
+ * ------------------------------------------------------------------ */
+function buildEarbuds() {
+  const CORD = 0.012;
+  const loopRy = 0.14, loopRz = 0.12;          // centerline semi-axes of the top loop (Y, Z)
+  const knotY = -0.32;
+  const knotExit = -0.40;                      // where the free cords leave the knot
+  const leftSlack = 0.55, rightSlack = 0.50;
+  const earR = 0.05;
+  const topY = loopRy + CORD;
+  const bottomY = knotExit - leftSlack - earR;
+  const sketchH = topY - bottomY;
+  const TARGET_H = 0.5 * 1.6;                   // old bar height × 1.6
+  const S = TARGET_H / sketchH;
+  const cordWorld = CORD * S;
+  const bowMass = 3 * 0.09 * 0.5 * 0.09;        // old green bar
+
+  const bow = new THREE.Group();
+  const cordMat = new THREE.MeshPhysicalMaterial({ color: 0xf2efe9, roughness: 0.45, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.4 });
+  const plastic = new THREE.MeshPhysicalMaterial({ color: 0xf4f3f0, roughness: 0.35, clearcoat: 0.3, metalness: 0 });
+  const grilleMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.55 });
+
+  function tube(pts, closed, parent, radius = CORD) {
+    const curve = new THREE.CatmullRomCurve3(pts, closed, 'centripetal');
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, closed ? 128 : 64, radius, 12, closed), cordMat);
+    parent.add(mesh);
+    return mesh;
+  }
+  function ellipsePts(n, place) {
+    const pts = [];
+    for (let i = 0; i < n; i++) place(i / n * Math.PI * 2, pts);
+    return pts;
+  }
+
+  // Top loop: round oval in the YZ plane (hole along X) so the ring tube can pass through.
+  tube(ellipsePts(36, (t, pts) => {
+    pts.push(new THREE.Vector3(0, Math.cos(t) * loopRy, Math.sin(t) * loopRz));
+  }), true, bow);
+
+  // Short 90° twist from the YZ loop into the front-facing knot. Y falls the whole way.
+  {
+    const neck = [];
+    const y0 = -loopRy, y1 = knotY + 0.085;
+    for (let i = 0; i <= 8; i++) {
+      const u = i / 8, s = u * u * (3 - 2 * u);
+      neck.push(new THREE.Vector3(
+        Math.sin(Math.PI * u) * 0.016,
+        y0 + (y1 - y0) * u,
+        -Math.sin(Math.PI * u) * 0.020 * (1 - s)
+      ));
+    }
+    tube(neck, false, bow);
+  }
+
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.026, 0.15, 16), cordMat);
+  core.position.y = knotY;
+  bow.add(core);
+  for (let i = 0; i < 6; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.013, 10, 28), cordMat);
+    const lay = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (i % 2 ? 1 : -1) * 0.35);
+    const spin = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * Math.PI / 3);
+    ring.quaternion.copy(spin).multiply(tilt).multiply(lay);
+    ring.position.y = knotY + (i - 2.5) * 0.030;
+    bow.add(ring);
+  }
+
+  // Side loops: 0.14 × 0.20 ovals, slightly tucked on the knot side only.
+  function sideLoop(cx, rzSign) {
+    const rx = 0.072, ry = 0.10;
+    return ellipsePts(36, (t, pts) => {
+      const inner = Math.max(0, cx < 0 ? Math.cos(t) : -Math.cos(t));
+      const x = Math.cos(t) * rx * (1 - 0.03 * inner);
+      const y = Math.sin(t) * ry;
+      pts.push(new THREE.Vector3(cx + x, knotY + y, Math.sin(t * 2) * 0.012 * rzSign));
+    });
+  }
+  tube(sideLoop(-0.16, 1), true, bow);
+  tube(sideLoop(0.16, -1), true, bow);
+  bow.scale.setScalar(S);
+
+  const BUD_ANG = 20 * Math.PI / 180;
+  const STEM_LEN = 0.207; // sketch, head center to the strain-relief tip
+  function stemTipSketch(side) {
+    return new THREE.Vector3(side * Math.sin(BUD_ANG), Math.cos(BUD_ANG), 0).multiplyScalar(STEM_LEN);
+  }
+  function makeEarbud(side) {
+    const g = new THREE.Group();
+    const head = new THREE.Mesh(new THREE.SphereGeometry(earR, 28, 20), plastic);
+    head.scale.set(1, 0.9, 0.8);
+    g.add(head);
+    const dir = new THREE.Vector3(side * Math.sin(BUD_ANG), Math.cos(BUD_ANG), 0);
+    const stem = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.15, 8, 14), plastic);
+    stem.rotation.z = -side * BUD_ANG;
+    stem.position.copy(dir).multiplyScalar(0.045 + 0.075);
+    g.add(stem);
+    const relief = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.017, 0.022, 10), plastic);
+    relief.rotation.z = stem.rotation.z;
+    relief.position.copy(dir).multiplyScalar(STEM_LEN - 0.011);
+    g.add(relief);
+    const grille = new THREE.Mesh(new THREE.SphereGeometry(0.014, 14, 10), grilleMat);
+    grille.position.set(-side * 0.040, 0.004, 0.020);
+    g.add(grille);
+    g.scale.setScalar(S);
+    return g;
+  }
+  function makeRemote() {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new RoundedBoxGeometry(0.045, 0.17, 0.03, 3, 0.008), plastic));
+    const plusH = new THREE.Mesh(new RoundedBoxGeometry(0.018, 0.0045, 0.006, 2, 0.0014), plastic);
+    const plusV = new THREE.Mesh(new RoundedBoxGeometry(0.0045, 0.018, 0.006, 2, 0.0014), plastic);
+    plusH.position.set(0, 0.042, 0.018);
+    plusV.position.set(0, 0.042, 0.018);
+    const minus = new THREE.Mesh(new RoundedBoxGeometry(0.016, 0.0045, 0.006, 2, 0.0014), plastic);
+    minus.position.set(0, -0.042, 0.018);
+    const bump = new THREE.Mesh(new THREE.SphereGeometry(0.0065, 12, 10), plastic);
+    bump.scale.z = 0.55;
+    bump.position.set(0, 0, 0.019);
+    g.add(plusH, plusV, minus, bump);
+    g.scale.setScalar(S);
+    return g;
+  }
+
+  const segR = 1.6 * cordWorld;
+  const segV = (4 / 3) * Math.PI * segR ** 3;
+  const segMass = 130 * segV;
+  const budMass = 5 * segMass;
+  const budV = (4 / 3) * Math.PI * (earR * S) ** 3;
+  const budDensity = budMass / budV;
+  const remoteHalf = { x: 0.0225 * S, y: 0.085 * S, z: 0.015 * S };
+  const remoteV = 8 * remoteHalf.x * remoteHalf.y * remoteHalf.z;
+  const remoteMass = 4 * segMass;
+  const remoteDensity = remoteMass / remoteV;
+  const bowHalf = { x: 0.26 * S, y: 0.12 * S, z: 0.045 * S };
+  const bowV = 8 * bowHalf.x * bowHalf.y * bowHalf.z;
+  const bowDensity = bowMass / bowV;
+  // Inner top of the cord, then down by the ring-tube radius so the tube sits in the hole.
+  const anchorY = (loopRy - CORD) * S - 0.024;
+
+  const cordVisuals = [];
+  const EXIT = 0.058; // sketch, knot exits far enough apart that the buds don't meet
+  const knotLocal = {
+    L: new THREE.Vector3(-EXIT, knotExit, 0),
+    R: new THREE.Vector3(EXIT, knotExit, 0)
+  };
+
+  function updateCords() {
+    bow.updateWorldMatrix(true, false);
+    for (const c of cordVisuals) {
+      const pts = c.points();
+      if (pts.length < 2) continue;
+      const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+      const geo = new THREE.TubeGeometry(curve, 96, cordWorld, 12, false);
+      const old = c.mesh.geometry;
+      c.mesh.geometry = geo;
+      if (old) old.dispose();
+    }
+  }
+
+  // Per-charm only. The calm slider multiplies these. Linear leaves two or three
+  // swings; the higher angular term kills the spin the short segments pick up on a hit.
+  const cordDamp = [0.20, 1.00];
+  const budDamp = [0.20, 0.85];
+
+  function spawn({ ringBody, att, zLane }) {
+    const ringPoint = new THREE.Vector3(att.x, ringCY + att.y, 0);
+    const body = dyn(ringPoint.x, ringPoint.y - anchorY, ringPoint.z, CFG.charmDamp);
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(bowHalf.x, bowHalf.y, bowHalf.z)
+        .setTranslation(0, knotY * S, 0)
+        .setDensity(bowDensity).setFriction(0.4)
+        .setCollisionGroups(G_BOW).setRestitution(CFG.restitution),
+      body);
+    joint(ringBody, att, body, { x: 0, y: anchorY, z: 0 });
+    addPart('bar', body, bow, zLane);
+
+    const segGeo = new THREE.SphereGeometry(segR, 10, 8);
+    function hang(side, specs, slack) {
+      // Slack is knot-to-head. The stem occupies the last part, so the cord segments stop at the stem tip.
+      const exit = (side < 0 ? -EXIT : EXIT);
+      const tipS = stemTipSketch(side);
+      const tipM = tipS.clone().multiplyScalar(S);
+      const nCord = specs.length - 1;
+      const pitch = ((slack - tipS.y) / nCord) * S;
+      const half = pitch / 2;
+      let prev = body;
+      let prevAnchor = { x: exit * S, y: knotExit * S, z: 0 };
+      const anchorWorld = new THREE.Vector3(ringPoint.x + exit * S, ringPoint.y - anchorY + knotExit * S, ringPoint.z);
+      const objs = [];
+      specs.forEach((spec, i) => {
+        const isBud = !!spec.ball;
+        let localTop = { x: 0, y: half, z: 0 };
+        let x = anchorWorld.x;
+        let y = anchorWorld.y - half;
+        let z = ringPoint.z + Math.sin((i + 1) * 0.9) * 0.006;
+        let rot = null;
+        if (isBud) {
+          const dir = tipM.clone().normalize();
+          rot = new THREE.Quaternion().setFromUnitVectors(dir, new THREE.Vector3(0, 1, 0));
+          const tipWorld = tipM.clone().applyQuaternion(rot);
+          localTop = { x: tipM.x, y: tipM.y, z: tipM.z };
+          x = anchorWorld.x - tipWorld.x;
+          y = anchorWorld.y - tipWorld.y;
+          z = anchorWorld.z - tipWorld.z;
+        }
+        const b = dyn(x, y, z, spec.damp);
+        if (rot) b.setRotation({ x: rot.x, y: rot.y, z: rot.z, w: rot.w }, true);
+        let col;
+        if (spec.cuboid) {
+          col = RAPIER.ColliderDesc.cuboid(spec.cuboid.x, spec.cuboid.y, spec.cuboid.z)
+            .setDensity(spec.density).setFriction(0.4).setCollisionGroups(spec.group);
+        } else if (spec.ball) {
+          col = RAPIER.ColliderDesc.ball(spec.ball).setDensity(spec.density).setFriction(0.35).setCollisionGroups(spec.group);
+        } else {
+          col = RAPIER.ColliderDesc.ball(segR).setDensity(130).setCollisionGroups(G_NONE);
+        }
+        world.createCollider(col.setRestitution(0), b);
+        joint(prev, prevAnchor, b, localTop);
+        const obj = spec.mesh ? spec.mesh() : new THREE.Mesh(segGeo, cordMat);
+        if (!spec.mesh) obj.visible = false;
+        if (rot) obj.quaternion.copy(rot);
+        addPart(spec.name, b, obj, spec.lane ? zLane : undefined);
+        if (spec.kick) parts[parts.length - 1].kick = true;
+        obj.position.set(x, y, z);
+        objs.push(obj);
+        prev = b;
+        prevAnchor = { x: 0, y: -half, z: 0 };
+        anchorWorld.set(x, y - half, z);
+      });
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), cordMat);
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      const key = side < 0 ? 'L' : 'R';
+      cordVisuals.push({
+        mesh,
+        points: () => {
+          const p0 = knotLocal[key].clone();
+          bow.localToWorld(p0);
+          return [p0, ...objs.map((o, i) => {
+            if (i !== objs.length - 1) return o.position.clone();
+            o.updateWorldMatrix(true, false);
+            return o.localToWorld(stemTipSketch(side).clone());
+          })];
+        }
+      });
+    }
+
+    const seg = (name) => ({ name, damp: cordDamp });
+    const left = [];
+    for (let i = 0; i < 6; i++) left.push(seg(`bar_cL${i}`));
+    left.push({
+      name: 'bar_remote', damp: budDamp, mesh: makeRemote, kick: true, lane: true,
+      cuboid: remoteHalf, density: remoteDensity, group: G_BUD
+    });
+    for (let i = 0; i < 4; i++) left.push(seg(`bar_cL${i + 6}`));
+    left.push({
+      name: 'bar_earL', damp: budDamp, mesh: () => makeEarbud(-1), kick: true,
+      ball: earR * S, density: budDensity, group: G_BUD
+    });
+    const right = [];
+    for (let i = 0; i < 9; i++) right.push(seg(`bar_cR${i}`));
+    right.push({
+      name: 'bar_earR', damp: budDamp, mesh: () => makeEarbud(1), kick: true,
+      ball: earR * S, density: budDensity, group: G_BUD
+    });
+    hang(-1, left, leftSlack);
+    hang(1, right, rightSlack);
+  }
+
+  return {
+    bow, scale: S, cordWorld, cordSketch: CORD, sketchH, targetH: TARGET_H, bowMass, segMass, budMass, remoteMass,
+    segR, anchorY, loop: { ry: loopRy, rz: loopRz, clearH: 2 * (loopRy - CORD) * S, clearW: 2 * (loopRz - CORD) * S },
+    side: { w: 0.14, h: 0.20 },
+    leftSlack, rightSlack, leftSegs: 10, rightSegs: 9,
+    bowHalf, bowDensity, budDensity, remoteDensity, cordDamp, budDamp,
+    updateCords, spawn
+  };
+}
+const earbuds = buildEarbuds();
+
+/* ------------------------------------------------------------------ *
  * 5. CHARM DEFINITIONS
  *    anchorY  = where the chain attaches, in the charm's local space
  *    collider = simple physics shape (physics never uses the pretty mesh)
@@ -386,14 +669,7 @@ const CHARMS = [
     },
     collider: (RA) => RA.ColliderDesc.cuboid(0.1, 0.27, 0.02).setTranslation(0, -0.17, 0) },
 
-  { name: 'bar', links: 4, angle: -36, z: 0.08, anchorY: 0.28,
-    build() {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new RoundedBoxGeometry(0.09, 0.5, 0.09, 4, 0.025), M.green));
-      g.add(lug(0.28));
-      return g;
-    },
-    collider: (RA) => RA.ColliderDesc.cuboid(0.045, 0.25, 0.045) }
+  { name: 'bar', links: 0, angle: -58, z: 0.08, anchorY: 0.28 }
 ];
 
 /* ------------------------------------------------------------------ *
@@ -404,9 +680,11 @@ world.timestep = STEP / CFG.substeps;
 try { world.integrationParameters.numSolverIterations = CFG.solverIters; } catch (e) {}
 
 // collision groups: (membership << 16) | filter
-const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0004);  // charms hit charms + cursor
-const G_CURSOR = (0x0004 << 16) | 0x0001;              // cursor hits charms only
-const G_NONE   = 0x00000000;                           // ring + links: mass only, no contacts
+const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008);  // charms hit charms, the bow, earbuds, cursor
+const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004);   // bow hits other charms + cursor, not its own cords or buds
+const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004);   // earbuds + remote: other charms + cursor, not the bow or each other
+const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008);
+const G_NONE   = 0x00000000;                           // ring + links + earbud cords: mass only, no contacts
 
 const parts = [];                        // every body we bake: {name, body, obj}
 function addPart(name, body, obj, zt) { scene.add(obj); parts.push({ name, body, obj, zt }); return body; }
@@ -460,6 +738,7 @@ const _q = new THREE.Quaternion(), _off = new THREE.Vector3();
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
+  if (c.name === 'bar') { earbuds.spawn({ ringBody, att, zLane: c.z }); continue; }
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
   const linkLen = c.link ? c.link.len : CFG.linkLen;
   const half = linkLen / 2;
@@ -528,8 +807,12 @@ for (const c of CHARMS) {
   }
 
   const jointY = c.jointY !== undefined ? c.jointY : c.anchorY;
-  const cb = dyn(P.x, P.y - jointY, P.z, CFG.charmDamp);
-  world.createCollider(c.collider(RAPIER).setDensity(c.density ?? 3).setCollisionGroups(G_CHARM).setRestitution(CFG.restitution).setFriction(0.4), cb);
+  const cb = dyn(P.x, P.y - jointY, P.z, c.damp ?? CFG.charmDamp);
+  const made = c.collider(RAPIER);
+  for (const desc of (Array.isArray(made) ? made : [made])) {
+    if (!c.ownDensity) desc.setDensity(c.density ?? 3).setFriction(0.4);
+    world.createCollider(desc.setCollisionGroups(G_CHARM).setRestitution(CFG.restitution), cb);
+  }
   joint(prevBody, prevAnchor, cb, { x: 0, y: jointY, z: 0 });
   addPart(c.name, cb, c.build(), c.z);
 }
@@ -597,6 +880,15 @@ function keepRingFacing() {
   const k = CFG.ringFacing * STEP;
   ringBody.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);   // pitch/yaw only; in-plane swing untouched
 }
+// Earbuds only: pull pitch/yaw back to the camera. In-plane swing (z) is left alone.
+function keepBarFacing() {
+  const p = parts.find(q => q.name === 'bar');
+  if (!p) return;
+  const q = p.body.rotation(), w = p.body.angvel();
+  _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
+  const k = 4;
+  p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
+}
 
 function stepSim() {
   // cursor chases the mouse; the engine derives its velocity from the motion
@@ -613,14 +905,14 @@ function stepSim() {
     b.applyImpulse({ x: 0, y: 0, z: -(z - target) * CFG.zSpring * STEP * b.mass() }, true);
   }
   keepRingFacing();
-  for (let s = 0; s < CFG.substeps; s++) { clampVelocities(); world.step(); }
+  for (let s = 0; s < CFG.substeps; s++) { clampVelocities(); keepBarFacing(); world.step(); }
   clampVelocities();
   if (rec.on) rec.frames.push(snapshot());
 }
 
 function kick() {
   for (const p of parts) {
-    if (!CHARMS.some(c => c.name === p.name)) continue;
+    if (!CHARMS.some(c => c.name === p.name) && !p.kick) continue;
     const m = p.body.mass();
     p.body.applyImpulse({ x: (Math.random() - .5) * 1.2 * m, y: Math.random() * .4 * m, z: (Math.random() - .5) * .8 * m }, true);
   }
@@ -687,11 +979,12 @@ renderer.setAnimationLoop(now => {
     status.textContent = rec.on ? `● rec ${rec.frames.length}f (${(rec.frames.length / CFG.fps).toFixed(1)}s)` : 'live';
   }
   sketchbook.update(dt);
+  earbuds.updateCords();
   renderer.render(scene, camera);
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, sketchbook, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, sketchbook, earbuds, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
