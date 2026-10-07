@@ -142,22 +142,217 @@ const lug = (y, mat = M.steel) => {      // tiny eyelet the chain threads throug
 };
 
 /* ------------------------------------------------------------------ *
+ * 4b. SKETCHBOOK. Ported from the standalone prototype.
+ *     Group origin is the eyelet hole. Closed and rigid while it hangs.
+ *     update(dt) only advances page springs — no camera, lights, or loop.
+ * ------------------------------------------------------------------ */
+function buildSketchbook() {
+  const BOOK = {
+    w: .70, h: .95, t: .035,
+    leaves: 6,
+    gap: .011,
+    coverColor: '#1a52d4', paper: '#f5f0e6',
+    curl: .55,
+    k: 70, d: 11
+  };
+  const N = BOOK.leaves, W = BOOK.w, H = BOOK.h, T = BOOK.t, G = BOOK.gap;
+  const PW = W - .05, PH = H - .07, PX0 = .014;
+  const SEG = 18;
+  const EYE_RAISE = .036;
+  const smooth = x => x * x * (3 - 2 * x);
+
+  function rngFn(seed) {
+    return () => {
+      seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+      let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function canvasTex(w, h, draw) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    tex._canvas = c;
+    return tex;
+  }
+  function drawSide(ctx, w, h, id, spine) {
+    ctx.fillStyle = BOOK.paper; ctx.fillRect(0, 0, w, h);
+    const r = rngFn(id * 97 + 3);
+    for (let i = 0; i < 3500; i++) { ctx.fillStyle = `rgba(90,70,40,${r() * .05})`; ctx.fillRect(r() * w, r() * h, 1.6, 1.6); }
+    const g = spine === 'left' ? ctx.createLinearGradient(0, 0, 90, 0) : ctx.createLinearGradient(w, 0, w - 90, 0);
+    g.addColorStop(0, 'rgba(60,45,20,.28)'); g.addColorStop(1, 'rgba(60,45,20,0)');
+    ctx.fillStyle = g; ctx.fillRect(spine === 'left' ? 0 : w - 90, 0, 90, h);
+  }
+  const PWpx = 560, PHpx = Math.round(560 * PH / PW);
+  const sideTex = {};
+  function sideTexture(id, spine) {
+    const tex = canvasTex(PWpx, PHpx, (ctx, w, h) => drawSide(ctx, w, h, id, spine));
+    if (spine === 'right') { tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = -1; tex.offset.x = 1; }
+    return tex;
+  }
+
+  const group = new THREE.Group();
+  const inner = new THREE.Group();
+  group.add(inner);
+
+  const bump = canvasTex(256, 256, (ctx, w, h) => {
+    const r = rngFn(4); ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 9000; i++) { const v = 90 + r() * 80; ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(r() * w, r() * h, 2, 2); }
+  });
+  bump.colorSpace = THREE.NoColorSpace; bump.wrapS = bump.wrapT = THREE.RepeatWrapping; bump.repeat.set(5, 6);
+  const coverMat = new THREE.MeshStandardMaterial({ color: BOOK.coverColor, roughness: .62, metalness: 0, bumpMap: bump, bumpScale: .8 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(BOOK.coverColor).multiplyScalar(.7), roughness: .7, bumpMap: bump, bumpScale: .8 });
+  const edgeMat = new THREE.MeshStandardMaterial({ color: '#ebe4d2', roughness: 1 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: '#d3d6db', metalness: 1, roughness: .22 });
+
+  const coverGeo = new RoundedBoxGeometry(W, H, T, 4, .014);
+  function decal(w, h, tex, rotY = 0) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: .85 }));
+    m.rotation.y = rotY; return m;
+  }
+  const endpaperTex = canvasTex(520, 700, (ctx, w, h) => drawSide(ctx, w, h, 0, 'left'));
+
+  const back = new THREE.Mesh(coverGeo, coverMat); back.position.set(W / 2, 0, -T / 2); inner.add(back);
+  const backPaper = decal(W - .03, H - .03, endpaperTex); backPaper.position.set(W / 2, 0, .0006); inner.add(backPaper);
+  const spine = new THREE.Mesh(new THREE.CylinderGeometry(T / 2, T / 2, H - .004, 24), darkMat); spine.position.set(0, 0, -T / 2); inner.add(spine);
+
+  const eyelet = new THREE.Object3D();
+  const eyeRing = new THREE.Mesh(new THREE.TorusGeometry(.04, .0095, 16, 40), metalMat);
+  const eyeBase = new THREE.Mesh(new THREE.CylinderGeometry(.014, .014, .02, 20), metalMat);
+  eyeBase.position.y = -.041;
+  eyelet.add(eyeRing, eyeBase);
+  inner.add(eyelet);
+
+  const blockR = new THREE.Mesh(new THREE.BoxGeometry(PW - .004, PH - .004, 1), edgeMat);
+  const blockL = new THREE.Mesh(new THREE.BoxGeometry(PW - .004, PH - .004, 1), edgeMat);
+  inner.add(blockR, blockL);
+
+  const zR = k => k === 0 ? (N + 1) * G + T / 2 : (N - k + 1) * G;
+  const zL = k => k === 0 ? -T / 2 : k * G;
+  const leaves = [];
+
+  const piv = new THREE.Group(); inner.add(piv);
+  const front = new THREE.Mesh(coverGeo, coverMat); front.position.x = W / 2; piv.add(front);
+  const inside = decal(W - .03, H - .03, endpaperTex, Math.PI); inside.position.set(W / 2, 0, -T / 2 - .0006); piv.add(inside);
+  leaves.push({ k: 0, piv, t: 0, v: 0, target: 0, cover: true });
+
+  const pageGeo = new THREE.PlaneGeometry(PW, PH, SEG, 1); pageGeo.translate(PW / 2, 0, 0);
+  for (let k = 1; k <= N; k++) {
+    const geo = pageGeo.clone();
+    const fid = 2 * k - 1, bid = 2 * k;
+    const fT = sideTexture(fid, 'left'), bT = sideTexture(bid, 'right');
+    sideTex[fid] = fT; sideTex[bid] = bT;
+    const g = new THREE.Group();
+    const f = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: fT, roughness: .92, side: THREE.FrontSide }));
+    const b = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: bT, roughness: .92, side: THREE.BackSide }));
+    g.add(f, b); g.position.x = PX0; inner.add(g);
+    g.visible = false;                                 // closed chain mode: page block stands in for the leaves
+    leaves.push({ k, piv: g, geo, t: 0, v: 0, target: 0, cover: false, f, b });
+  }
+
+  function poseLeaf(L) {
+    const s = smooth(Math.min(1, Math.max(0, L.t)));
+    L.piv.position.z = zR(L.k) * (1 - s) + zL(L.k) * s;
+    if (L.cover) { L.piv.rotation.y = -L.t * Math.PI; return; }
+    const pos = L.geo.attributes.position, ds = PW / SEG;
+    const curl = BOOK.curl * Math.sin(Math.PI * L.t) + THREE.MathUtils.clamp(L.v * .03, -.2, .2);
+    let x = 0, z = 0;
+    for (let i = 0; i <= SEG; i++) {
+      pos.setX(i, x); pos.setZ(i, z); pos.setX(i + SEG + 1, x); pos.setZ(i + SEG + 1, z);
+      const u = (i + .5) / SEG;
+      const a = Math.max(0, L.t * Math.PI - curl * u * (L.t < .02 || L.t > .98 ? 0 : 1));
+      x += ds * Math.cos(a); z += ds * Math.sin(a);
+    }
+    pos.needsUpdate = true; L.geo.computeVertexNormals();
+  }
+  function layoutBlocks() {
+    let dR = 0, dL = 0;
+    for (let k = 1; k <= N; k++) { if (leaves[k].t > .5) dL += G; else dR += G; }
+    blockR.visible = dR > .003; blockR.scale.z = Math.max(dR - .0016, .0001); blockR.position.set(PX0 + PW / 2, 0, (dR - .0016) / 2);
+    blockL.visible = dL > .003; blockL.scale.z = Math.max(dL - .0016, .0001); blockL.position.set(-(PX0 + PW / 2), 0, (dL - .0016) / 2);
+  }
+  poseLeaf(leaves[0]);
+  layoutBlocks();
+
+  // Old black-tag height, including the bevel, so the cover matches that charm.
+  const tagProbe = new THREE.Group();
+  tagProbe.add(new THREE.Mesh(extrude(rrectShape(0.42, 0.46, 0.08), 0.07)));
+  tagProbe.updateMatrixWorld(true);
+  const tagH = new THREE.Box3().setFromObject(tagProbe).getSize(new THREE.Vector3()).y;
+
+  group.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  for (const m of [back, backPaper, spine, front, inside, blockR]) box.expandByObject(m);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  eyelet.position.set(center.x, box.max.y + EYE_RAISE, center.z);   // top-center, so it hangs straight
+  inner.position.copy(eyelet.position).multiplyScalar(-1);          // eyelet hole → group origin
+  const scale = tagH / size.y;
+  group.scale.setScalar(scale);
+  const anchorY = (size.y / 2 + EYE_RAISE) * scale;                  // book center sits this far below the hole
+  const half = { x: size.x / 2 * scale, y: size.y / 2 * scale, z: size.z / 2 * scale };
+  const oldMass = 3 * (8 * 0.21 * 0.23 * 0.045);
+  const volume = 8 * half.x * half.y * half.z;
+  const density = oldMass / volume;
+
+  let wasClosed = true;
+  function update(dt) {
+    const sub = Math.max(1, Math.ceil(dt / (1 / 120))), h = dt / sub;
+    for (let s = 0; s < sub; s++) {
+      for (const L of leaves) {
+        const a = BOOK.k * (L.target - L.t) - BOOK.d * L.v;
+        L.v += a * h; L.t += L.v * h;
+        if (L.t < 0) { L.t = 0; L.v = 0; }
+        if (L.t > 1) { L.t = 1; L.v = 0; }
+      }
+    }
+    const closed = leaves.every(L => L.target < .5 && L.t < .001);
+    if (closed && wasClosed) return;
+    wasClosed = closed;
+    for (const L of leaves) {
+      if (L.cover) poseLeaf(L);
+      else { L.piv.visible = !closed; if (!closed) poseLeaf(L); }
+    }
+    const c = smooth(leaves[0].t);
+    inner.position.x = -eyelet.position.x + (W / 2) * c;
+    layoutBlocks();
+  }
+  function flippedCount() { return leaves.filter(L => L.target > .5).length; }
+  function next() { const L = leaves.find(L => L.target < .5); if (L) L.target = 1; }
+  function prev() { for (let i = leaves.length - 1; i >= 0; i--) if (leaves[i].target > .5) { leaves[i].target = 0; return; } }
+  function open() { if (flippedCount() === 0) next(); }
+  function close() { leaves.forEach((L, i) => setTimeout(() => { L.target = 0; }, (leaves.length - 1 - i) * 60)); }
+  function setPage(id, src) {
+    const tex = sideTex[id]; if (!tex) return;
+    const c = tex._canvas, ctx = c.getContext('2d');
+    const done = () => { tex.needsUpdate = true; };
+    if (typeof src === 'function') { src(ctx, c.width, c.height); done(); }
+    else if (typeof src === 'string') { const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => { ctx.drawImage(img, 0, 0, c.width, c.height); done(); }; img.src = src; }
+    else { ctx.drawImage(src, 0, 0, c.width, c.height); done(); }
+  }
+
+  return { group, update, next, prev, open, close, setPage, leaves, eyelet, anchorY, half, density, scale, tagH, size: { x: size.x, y: size.y, z: size.z } };
+}
+const sketchbook = buildSketchbook();
+
+/* ------------------------------------------------------------------ *
  * 5. CHARM DEFINITIONS
  *    anchorY  = where the chain attaches, in the charm's local space
  *    collider = simple physics shape (physics never uses the pretty mesh)
  *    links    = chain length for this branch
  * ------------------------------------------------------------------ */
 const CHARMS = [
-  { name: 'tag', links: 3, angle: -18, z: -0.17, anchorY: 0.16,
-    build() {
-      const g = new THREE.Group();
-      const s = rrectShape(0.42, 0.46, 0.08); hole(s, 0, 0.16, 0.028);
-      g.add(new THREE.Mesh(extrude(s, 0.07), M.black));
-      const inset = new THREE.Mesh(extrude(rrectShape(0.26, 0.26, 0.05), 0.02, 0.006), M.chrome);
-      inset.position.set(0, -0.05, 0.05); g.add(inset);
-      return g;
-    },
-    collider: (RA) => RA.ColliderDesc.cuboid(0.21, 0.23, 0.045) },
+  { name: 'tag', links: 3, angle: -18, z: -0.17,
+    link: { a: 0.040, r: 0.006, s: 1, len: 0.060 }, // round jump rings, smaller than the oval chains
+    anchorY: sketchbook.anchorY,             // book center → eyelet, so the mass hangs below the hole
+    jointY: 0,                               // charm origin is the eyelet, so the joint is (0, 0, 0)
+    density: sketchbook.density,             // same total mass as the old black tag
+    build() { return sketchbook.group; },
+    collider: (RA) => RA.ColliderDesc.cuboid(sketchbook.half.x, sketchbook.half.y, sketchbook.half.z)
+      .setTranslation(0, -sketchbook.anchorY, 0) },
 
   { name: 'barrel', links: 5, chainStyle: 'ball', angle: 0, z: 0.17, anchorY: 0.235,
     build() {
@@ -252,6 +447,10 @@ const threadOff = innerTop - RING_TUBE;                     // where the ring tu
 const mkLink = () => { const g = new THREE.TorusGeometry(LINK.a, LINK.r, 10, 28); g.scale(1, LINK.s, 1); return g; };
 const linkGeoFlat = mkLink();                               // loop faces the camera
 const linkGeoSide = mkLink().rotateY(Math.PI / 2);          // loop edge-on: this is the one that wraps the ring
+const roundLink = CHARMS.find(c => c.link).link;
+const mkRound = () => { const g = new THREE.TorusGeometry(roundLink.a, roundLink.r, 12, 32); g.scale(1, roundLink.s, 1); return g; };
+const roundGeoFlat = mkRound();
+const roundGeoSide = mkRound().rotateY(Math.PI / 2);
 const beadGeo = new THREE.SphereGeometry(CFG.ball.r, 24, 16);
 const neckGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35, Math.max(CFG.ball.pitch - CFG.ball.r * 1.15, 0.004), 12);
 const stemGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35, CFG.linkLen / 2 - CFG.ball.r, 12);
@@ -262,7 +461,9 @@ for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
-  const half = CFG.linkLen / 2;
+  const linkLen = c.link ? c.link.len : CFG.linkLen;
+  const half = linkLen / 2;
+  const thread = c.link ? c.link.a * c.link.s - c.link.r - RING_TUBE : threadOff;
   const ball = c.chainStyle === 'ball';
   const nLinks = ball ? 1 : c.links;                                     // ball chains keep only the ring-threading link
   const pitch = CFG.ball.pitch;
@@ -276,7 +477,7 @@ for (const c of CHARMS) {
   const tail = half - beadHalf;                                          // last bead uses the oval link's bottom anchor
   const nBeads = ball ? Math.max(2, Math.round((target - 2 * claspStep - tail) / pitch) + 2) : 0;
   const beadSpan = ball ? (nBeads - 2) * pitch + 2 * claspStep + tail : 0;
-  const run = threadOff + (nLinks - 1) * CFG.linkLen + half + beadSpan + c.anchorY;
+  const run = thread + (nLinks - 1) * linkLen + half + beadSpan + c.anchorY;
   const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
   _q.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi)));
   const qd = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
@@ -285,13 +486,14 @@ for (const c of CHARMS) {
   const P = new THREE.Vector3(att.x, ringCY + att.y, 0);                 // world position of the current attach point
 
   for (let i = 0; i < nLinks; i++) {
-    const top = i === 0 ? threadOff : half;                              // link-local y of the joint above it
+    const top = i === 0 ? thread : half;                                 // link-local y of the joint above it
     _off.set(0, top, 0).applyQuaternion(_q);
     const lb = dyn(P.x - _off.x, P.y - _off.y, P.z - _off.z, CFG.linkDamp);
     lb.setRotation(qd, true);
-    world.createCollider(RAPIER.ColliderDesc.ball(0.03).setDensity(130).setCollisionGroups(G_NONE), lb);
+    world.createCollider(RAPIER.ColliderDesc.ball(c.link ? c.link.a * 0.55 : 0.03).setDensity(130).setCollisionGroups(G_NONE), lb);
     joint(prevBody, prevAnchor, lb, { x: 0, y: top, z: 0 });
-    addPart(`${c.name}_l${i}`, lb, new THREE.Mesh(i % 2 === 0 ? linkGeoSide : linkGeoFlat, M.steel));
+    const linkGeo = c.link ? (i % 2 === 0 ? roundGeoSide : roundGeoFlat) : (i % 2 === 0 ? linkGeoSide : linkGeoFlat);
+    addPart(`${c.name}_l${i}`, lb, new THREE.Mesh(linkGeo, M.steel));
     prevBody = lb; prevAnchor = { x: 0, y: -half, z: 0 };
     P.set(P.x - _off.x, P.y - _off.y, P.z - _off.z);                     // link center
     P.add(_off.set(0, -half, 0).applyQuaternion(_q));                    // -> its bottom joint
@@ -325,9 +527,10 @@ for (const c of CHARMS) {
     P.add(_off.set(0, -drop, 0).applyQuaternion(_q));
   }
 
-  const cb = dyn(P.x, P.y - c.anchorY, P.z, CFG.charmDamp);
-  world.createCollider(c.collider(RAPIER).setDensity(3).setCollisionGroups(G_CHARM).setRestitution(CFG.restitution).setFriction(0.4), cb);
-  joint(prevBody, prevAnchor, cb, { x: 0, y: c.anchorY, z: 0 });
+  const jointY = c.jointY !== undefined ? c.jointY : c.anchorY;
+  const cb = dyn(P.x, P.y - jointY, P.z, CFG.charmDamp);
+  world.createCollider(c.collider(RAPIER).setDensity(c.density ?? 3).setCollisionGroups(G_CHARM).setRestitution(CFG.restitution).setFriction(0.4), cb);
+  joint(prevBody, prevAnchor, cb, { x: 0, y: jointY, z: 0 });
   addPart(c.name, cb, c.build(), c.z);
 }
 
@@ -483,11 +686,12 @@ renderer.setAnimationLoop(now => {
     syncFromPhysics();
     status.textContent = rec.on ? `● rec ${rec.frames.length}f (${(rec.frames.length / CFG.fps).toFixed(1)}s)` : 'live';
   }
+  sketchbook.update(dt);
   renderer.render(scene, camera);
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, sketchbook, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
