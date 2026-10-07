@@ -42,9 +42,30 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 await RAPIER.init();
+
+const gltfLoader = new GLTFLoader();
+async function loadGLB(file) {
+  const urls = [
+    new URL(`./models/${file}`, import.meta.url).href,          // npx serve sandbox
+    new URL(`../public/models/${file}`, import.meta.url).href   // server rooted at the repo
+  ];
+  let last;
+  for (const url of urls) {
+    try { return await gltfLoader.loadAsync(url); }
+    catch (err) { last = err; }
+  }
+  throw last;
+}
+const [earbudGLTF, remoteGLTF] = await Promise.all([loadGLB('earbud.glb'), loadGLB('remote.glb')]);
+const earbudRaw = new THREE.Box3().setFromObject(earbudGLTF.scene);
+const remoteRaw = new THREE.Box3().setFromObject(remoteGLTF.scene);
+const earModelH = earbudRaw.max.y - earbudRaw.min.y;
+const earModelW = earbudRaw.max.x - earbudRaw.min.x;
+const remoteBottomY = remoteRaw.min.y;   // cord leaves the bottom of the remote, ≈ -2.3
 
 /* ------------------------------------------------------------------ *
  * 1. CONFIG. Everything you tune lives here.
@@ -346,7 +367,9 @@ const sketchbook = buildSketchbook();
 function buildEarbuds() {
   const CORD = 0.012;
   const loopRy = 0.14, loopRz = 0.12;          // centerline semi-axes of the top loop (Y, Z)
-  const knotY = -0.32;
+  const knotY = -0.32;                         // collider center; the woven knot sits a little higher
+  const knotVis = -0.245;                      // sketch center of the button knot
+  const knotJoin = new THREE.Vector3(0.003, knotVis + 0.006, -0.003); // where the loop meets the knot
   const knotExit = -0.40;                      // where the free cords leave the knot
   const leftSlack = 0.55, rightSlack = 0.50;
   const earR = 0.05;
@@ -359,13 +382,12 @@ function buildEarbuds() {
   const bowMass = 3 * 0.09 * 0.5 * 0.09;        // old green bar
 
   const bow = new THREE.Group();
+  const loopGroup = new THREE.Group();
   const cordMat = new THREE.MeshPhysicalMaterial({ color: 0xf2efe9, roughness: 0.45, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.4 });
-  const plastic = new THREE.MeshPhysicalMaterial({ color: 0xf4f3f0, roughness: 0.35, clearcoat: 0.3, metalness: 0 });
-  const grilleMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.55 });
 
   function tube(pts, closed, parent, radius = CORD) {
     const curve = new THREE.CatmullRomCurve3(pts, closed, 'centripetal');
-    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, closed ? 128 : 64, radius, 12, closed), cordMat);
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, closed ? 128 : 96, radius, 12, closed), cordMat);
     parent.add(mesh);
     return mesh;
   }
@@ -375,117 +397,90 @@ function buildEarbuds() {
     return pts;
   }
 
-  // Top loop: round oval in the YZ plane (hole along X) so the ring tube can pass through.
+  // Top loop: its own body, edge-on in the YZ plane (hole along X) so the ring tube passes through.
   tube(ellipsePts(36, (t, pts) => {
     pts.push(new THREE.Vector3(0, Math.cos(t) * loopRy, Math.sin(t) * loopRz));
-  }), true, bow);
+  }), true, loopGroup);
 
-  // Short 90° twist from the YZ loop into the front-facing knot. Y falls the whole way.
+  // (3,4) Turk's head: flat 4-lobe rosette in the XY plane. Lobes land on the diagonals
+  // so the four cords leave between them (up, down, left, right).
+  const KNOT_R = 0.033;
+  const knotMesh = new THREE.Mesh(new THREE.TorusKnotGeometry(KNOT_R, CORD, 320, 12, 3, 4), cordMat);
+  knotMesh.scale.set(1, 1, 0.8);
+  knotMesh.rotation.z = Math.PI / 4;
+  knotMesh.position.y = knotVis;
+  bow.add(knotMesh);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.026, 22, 14), cordMat);
+  core.scale.z = 0.016 / 0.026;
+  core.position.y = knotVis;
+  bow.add(core);
+
+  // Neck: leave the top loop along its tangent, then bend down into the core.
   {
     const neck = [];
-    const y0 = -loopRy, y1 = knotY + 0.085;
+    const y0 = -loopRy, rb = 0.050;
     for (let i = 0; i <= 8; i++) {
-      const u = i / 8, s = u * u * (3 - 2 * u);
-      neck.push(new THREE.Vector3(
-        Math.sin(Math.PI * u) * 0.016,
-        y0 + (y1 - y0) * u,
-        -Math.sin(Math.PI * u) * 0.020 * (1 - s)
+      const a = (i / 8) * Math.PI / 2;
+      neck.push(new THREE.Vector3(0, y0 - rb * (1 - Math.cos(a)), -rb * Math.sin(a)));
+    }
+    neck.push(
+      new THREE.Vector3(0.006, (neck[neck.length - 1].y + knotVis) * 0.5, -0.016),
+      knotJoin.clone()
+    );
+    tube(neck, false, loopGroup);
+  }
+
+  // Side loops. Open curves: both ends buried in the core, the rest a round oval.
+  function bowLoop(side) {
+    const cy = knotVis, rx = 0.078, ry = 0.100, cx = side * 0.092;
+    const pts = [];
+    const N = 28;
+    const a0 = 0.35, a1 = Math.PI * 2 - 0.35;
+    for (let i = 0; i <= N; i++) {
+      const ang = a0 + (a1 - a0) * (i / N);
+      pts.push(new THREE.Vector3(
+        cx - side * Math.cos(ang) * rx,
+        cy + Math.sin(ang) * ry,
+        Math.sin((ang - Math.PI) * 2) * 0.008
       ));
     }
-    tube(neck, false, bow);
+    pts.unshift(
+      new THREE.Vector3(side * 0.005, cy + 0.008, -0.003),
+      new THREE.Vector3(side * 0.014, cy + 0.024, -0.011)
+    );
+    pts.push(
+      new THREE.Vector3(side * 0.014, cy - 0.024, -0.011),
+      new THREE.Vector3(side * 0.005, cy - 0.008, -0.003)
+    );
+    return pts;
   }
+  tube(bowLoop(-1), false, bow);
+  tube(bowLoop(1), false, bow);
 
-  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.026, 0.15, 16), cordMat);
-  core.position.y = knotY;
-  bow.add(core);
-  for (let i = 0; i < 6; i++) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.013, 10, 28), cordMat);
-    const lay = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
-    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (i % 2 ? 1 : -1) * 0.35);
-    const spin = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * Math.PI / 3);
-    ring.quaternion.copy(spin).multiply(tilt).multiply(lay);
-    ring.position.y = knotY + (i - 2.5) * 0.030;
-    bow.add(ring);
+  // Two tails leave the core as a bundle, pass through the coil, then split to the hanging cords.
+  const coilY = [knotVis - 0.078, knotVis - 0.100, knotVis - 0.122];
+  for (let i = 0; i < 3; i++) {
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.028, CORD, 8, 32), cordMat);
+    coil.rotation.x = Math.PI / 2;
+    coil.scale.set(1, 1, 0.78);
+    coil.position.y = coilY[i];
+    bow.add(coil);
   }
-
-  // Side loops: 0.14 × 0.20 ovals, slightly tucked on the knot side only.
-  function sideLoop(cx, rzSign) {
-    const rx = 0.072, ry = 0.10;
-    return ellipsePts(36, (t, pts) => {
-      const inner = Math.max(0, cx < 0 ? Math.cos(t) : -Math.cos(t));
-      const x = Math.cos(t) * rx * (1 - 0.03 * inner);
-      const y = Math.sin(t) * ry;
-      pts.push(new THREE.Vector3(cx + x, knotY + y, Math.sin(t * 2) * 0.012 * rzSign));
-    });
-  }
-  tube(sideLoop(-0.16, 1), true, bow);
-  tube(sideLoop(0.16, -1), true, bow);
   bow.scale.setScalar(S);
-
-  const BUD_ANG = 20 * Math.PI / 180;
-  const STEM_LEN = 0.207; // sketch, head center to the strain-relief tip
-  function stemTipSketch(side) {
-    return new THREE.Vector3(side * Math.sin(BUD_ANG), Math.cos(BUD_ANG), 0).multiplyScalar(STEM_LEN);
-  }
-  function makeEarbud(side) {
-    const g = new THREE.Group();
-    const head = new THREE.Mesh(new THREE.SphereGeometry(earR, 28, 20), plastic);
-    head.scale.set(1, 0.9, 0.8);
-    g.add(head);
-    const dir = new THREE.Vector3(side * Math.sin(BUD_ANG), Math.cos(BUD_ANG), 0);
-    const stem = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.15, 8, 14), plastic);
-    stem.rotation.z = -side * BUD_ANG;
-    stem.position.copy(dir).multiplyScalar(0.045 + 0.075);
-    g.add(stem);
-    const relief = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.017, 0.022, 10), plastic);
-    relief.rotation.z = stem.rotation.z;
-    relief.position.copy(dir).multiplyScalar(STEM_LEN - 0.011);
-    g.add(relief);
-    const grille = new THREE.Mesh(new THREE.SphereGeometry(0.014, 14, 10), grilleMat);
-    grille.position.set(-side * 0.040, 0.004, 0.020);
-    g.add(grille);
-    g.scale.setScalar(S);
-    return g;
-  }
-  function makeRemote() {
-    const g = new THREE.Group();
-    g.add(new THREE.Mesh(new RoundedBoxGeometry(0.045, 0.17, 0.03, 3, 0.008), plastic));
-    const plusH = new THREE.Mesh(new RoundedBoxGeometry(0.018, 0.0045, 0.006, 2, 0.0014), plastic);
-    const plusV = new THREE.Mesh(new RoundedBoxGeometry(0.0045, 0.018, 0.006, 2, 0.0014), plastic);
-    plusH.position.set(0, 0.042, 0.018);
-    plusV.position.set(0, 0.042, 0.018);
-    const minus = new THREE.Mesh(new RoundedBoxGeometry(0.016, 0.0045, 0.006, 2, 0.0014), plastic);
-    minus.position.set(0, -0.042, 0.018);
-    const bump = new THREE.Mesh(new THREE.SphereGeometry(0.0065, 12, 10), plastic);
-    bump.scale.z = 0.55;
-    bump.position.set(0, 0, 0.019);
-    g.add(plusH, plusV, minus, bump);
-    g.scale.setScalar(S);
-    return g;
-  }
+  loopGroup.scale.setScalar(S);
 
   const segR = 1.6 * cordWorld;
   const segV = (4 / 3) * Math.PI * segR ** 3;
   const segMass = 130 * segV;
-  const budMass = 5 * segMass;
-  const budV = (4 / 3) * Math.PI * (earR * S) ** 3;
-  const budDensity = budMass / budV;
-  const remoteHalf = { x: 0.0225 * S, y: 0.085 * S, z: 0.015 * S };
-  const remoteV = 8 * remoteHalf.x * remoteHalf.y * remoteHalf.z;
-  const remoteMass = 4 * segMass;
-  const remoteDensity = remoteMass / remoteV;
   const bowHalf = { x: 0.26 * S, y: 0.12 * S, z: 0.045 * S };
   const bowV = 8 * bowHalf.x * bowHalf.y * bowHalf.z;
   const bowDensity = bowMass / bowV;
-  // Inner top of the cord, then down by the ring-tube radius so the tube sits in the hole.
-  const anchorY = (loopRy - CORD) * S - 0.024;
+  // Same seating as a chain link: inner top of the hole, then down by the ring-tube radius.
+  const thread = (loopRy - CORD) * S - 0.024;
 
   const cordVisuals = [];
-  const EXIT = 0.058; // sketch, knot exits far enough apart that the buds don't meet
-  const knotLocal = {
-    L: new THREE.Vector3(-EXIT, knotExit, 0),
-    R: new THREE.Vector3(EXIT, knotExit, 0)
-  };
+  const knotLocal = { L: new THREE.Vector3(), R: new THREE.Vector3() };
+  const metrics = {};
 
   function updateCords() {
     bow.updateWorldMatrix(true, false);
@@ -500,60 +495,141 @@ function buildEarbuds() {
     }
   }
 
-  // Per-charm only. The calm slider multiplies these. Linear leaves two or three
-  // swings; the higher angular term kills the spin the short segments pick up on a hit.
-  const cordDamp = [0.20, 1.00];
-  const budDamp = [0.20, 0.85];
+  // Same damping family as the other charms so this branch settles in a cycle or two.
+  const cordDamp = CFG.linkDamp;
+  const budDamp = CFG.charmDamp;
+
+  function cloneModel(src) {
+    const g = src.clone(true);
+    g.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+    return g;
+  }
 
   function spawn({ ringBody, att, zLane }) {
+    const keyObj = parts.find(p => p.name === 'key').obj;
+    const keySize = new THREE.Box3().setFromObject(keyObj).getSize(new THREE.Vector3());
+    const L = Math.max(keySize.x, keySize.y, keySize.z);
+    const s = (0.70 * L) / 2.23;
+    const earH = earModelH * s;
+    const headW = earModelW * s;
+    const remoteH = (remoteRaw.max.y - remoteRaw.min.y) * s;
+    const exitM = Math.max(0.12, headW * 1.25);
+    const exitSketch = exitM / S;
+    knotLocal.L.set(-exitSketch, knotExit, 0);
+    knotLocal.R.set(exitSketch, knotExit, 0);
+    // Segment chain only. The remote and the earbuds hang below it at their own height.
+    // Right cord is longer so both buds end near the same height (the remote takes space on the left).
+    const leftSlackM = 0.40;
+    const rightSlackM = 0.40 + remoteH;
+
+    function tail(side) {
+      return [
+        new THREE.Vector3(side * 0.004, knotVis - 0.004, -0.003),
+        new THREE.Vector3(side * 0.007, knotVis - 0.030, -0.008),
+        new THREE.Vector3(side * 0.008, coilY[0], -0.004),
+        new THREE.Vector3(side * 0.008, coilY[2], -0.003),
+        new THREE.Vector3(side * exitSketch * 0.45, (coilY[2] + knotExit) * 0.5, -0.002),
+        new THREE.Vector3(side * exitSketch, knotExit, 0)
+      ];
+    }
+    tube(tail(-1), false, bow);
+    tube(tail(1), false, bow);
+
     const ringPoint = new THREE.Vector3(att.x, ringCY + att.y, 0);
-    const body = dyn(ringPoint.x, ringPoint.y - anchorY, ringPoint.z, CFG.charmDamp);
+    const origin = new THREE.Vector3(ringPoint.x, ringPoint.y - thread, ringPoint.z);
+    const loopBody = dyn(origin.x, origin.y, origin.z, CFG.linkDamp);
+    world.createCollider(
+      RAPIER.ColliderDesc.ball(0.023).setDensity(130).setFriction(0.4)
+        .setCollisionGroups(G_BOW).setRestitution(0),
+      loopBody);
+    const jRing = joint(ringBody, att, loopBody, { x: 0, y: thread, z: 0 });
+    addPart('bar_loop', loopBody, loopGroup, zLane);
+
+    const knotAnchor = { x: knotJoin.x * S, y: knotJoin.y * S, z: knotJoin.z * S };
+    const body = dyn(origin.x, origin.y, origin.z, CFG.charmDamp);
     world.createCollider(
       RAPIER.ColliderDesc.cuboid(bowHalf.x, bowHalf.y, bowHalf.z)
         .setTranslation(0, knotY * S, 0)
         .setDensity(bowDensity).setFriction(0.4)
         .setCollisionGroups(G_BOW).setRestitution(CFG.restitution),
       body);
-    joint(ringBody, att, body, { x: 0, y: anchorY, z: 0 });
+    const jKnot = joint(loopBody, knotAnchor, body, knotAnchor);
     addPart('bar', body, bow, zLane);
 
+    const ax = (j, label) => {
+      const a = j.anchor1(), b = j.anchor2();
+      return { label, a: { x: +a.x.toFixed(4), y: +a.y.toFixed(4), z: +a.z.toFixed(4) }, b: { x: +b.x.toFixed(4), y: +b.y.toFixed(4), z: +b.z.toFixed(4) } };
+    };
+    const loopWorldY = loopBody.translation().y + thread;
+    metrics.L = L;
+    metrics.s = s;
+    metrics.earbudHeight = earH;
+    metrics.headWidth = headW;
+    metrics.headOverL = headW / L;
+    metrics.remoteBottomY = remoteBottomY;
+    metrics.joints = [ax(jRing, 'ring->loop'), ax(jKnot, 'loop->knot')];
+    metrics.thread = thread;
+    metrics.chainThreadOff = threadOff;
+    metrics.ringContactErr = Math.hypot(att.x - loopBody.translation().x, (ringCY + att.y) - loopWorldY, 0 - loopBody.translation().z);
+    console.log('key L', +L.toFixed(4), 's', +s.toFixed(4), 'earbud height', +earH.toFixed(4), 'head/L', +metrics.headOverL.toFixed(3));
+    console.log('top-loop joints', metrics.joints, 'chain threadOff', +threadOff.toFixed(4), 'loop thread', +thread.toFixed(4), 'ring contact err', +metrics.ringContactErr.toFixed(5));
+
+    const earR = (Math.max(earModelW, earbudRaw.max.z - earbudRaw.min.z) * 0.5) * s;
+    const earHalfH = Math.max(earH / 2 - earR, 0.01);
+    const earCenterY = ((earbudRaw.max.y + earbudRaw.min.y) / 2) * s;
+    const earCapV = Math.PI * earR * earR * (2 * earHalfH + (4 / 3) * earR);
+    const budMass = 8 * segMass;
+    const budDensity = budMass / earCapV;
+    const remoteHalf = {
+      x: (remoteRaw.max.x - remoteRaw.min.x) / 2 * s,
+      y: (remoteRaw.max.y - remoteRaw.min.y) / 2 * s,
+      z: (remoteRaw.max.z - remoteRaw.min.z) / 2 * s
+    };
+    const remoteCenterY = ((remoteRaw.max.y + remoteRaw.min.y) / 2) * s;
+    const remoteV = 8 * remoteHalf.x * remoteHalf.y * remoteHalf.z;
+    const remoteMass = 6 * segMass;
+    const remoteDensity = remoteMass / remoteV;
+    const remoteBottomM = remoteBottomY * s;
+    metrics.masses = { seg: segMass, bud: budMass, remote: remoteMass, loop: loopBody.mass(), bow: body.mass() };
+
+    function makeEarbud(mirror) {
+      const g = cloneModel(earbudGLTF.scene);
+      g.scale.set(mirror ? -s : s, s, s);
+      g.userData.kind = 'ear';
+      return g;
+    }
+    function makeRemote() {
+      const g = cloneModel(remoteGLTF.scene);
+      g.scale.setScalar(s);
+      g.userData.kind = 'remote';
+      return g;
+    }
+
     const segGeo = new THREE.SphereGeometry(segR, 10, 8);
-    function hang(side, specs, slack) {
-      // Slack is knot-to-head. The stem occupies the last part, so the cord segments stop at the stem tip.
-      const exit = (side < 0 ? -EXIT : EXIT);
-      const tipS = stemTipSketch(side);
-      const tipM = tipS.clone().multiplyScalar(S);
-      const nCord = specs.length - 1;
-      const pitch = ((slack - tipS.y) / nCord) * S;
+    function hang(side, specs, slackM) {
+      const nSeg = specs.filter(sp => !sp.kind).length;
+      const pitch = slackM / nSeg;
       const half = pitch / 2;
       let prev = body;
-      let prevAnchor = { x: exit * S, y: knotExit * S, z: 0 };
-      const anchorWorld = new THREE.Vector3(ringPoint.x + exit * S, ringPoint.y - anchorY + knotExit * S, ringPoint.z);
+      let prevAnchor = { x: side * exitM, y: knotExit * S, z: 0 };
+      const anchorWorld = new THREE.Vector3(origin.x + side * exitM, origin.y + knotExit * S, origin.z);
       const objs = [];
       specs.forEach((spec, i) => {
-        const isBud = !!spec.ball;
         let localTop = { x: 0, y: half, z: 0 };
         let x = anchorWorld.x;
         let y = anchorWorld.y - half;
-        let z = ringPoint.z + Math.sin((i + 1) * 0.9) * 0.006;
-        let rot = null;
-        if (isBud) {
-          const dir = tipM.clone().normalize();
-          rot = new THREE.Quaternion().setFromUnitVectors(dir, new THREE.Vector3(0, 1, 0));
-          const tipWorld = tipM.clone().applyQuaternion(rot);
-          localTop = { x: tipM.x, y: tipM.y, z: tipM.z };
-          x = anchorWorld.x - tipWorld.x;
-          y = anchorWorld.y - tipWorld.y;
-          z = anchorWorld.z - tipWorld.z;
-        }
+        let z = origin.z + (spec.kind ? 0 : Math.sin((i + 1) * 0.9) * 0.004);
+        if (spec.kind) { x = anchorWorld.x; y = anchorWorld.y; z = anchorWorld.z; localTop = { x: 0, y: 0, z: 0 }; }
         const b = dyn(x, y, z, spec.damp);
-        if (rot) b.setRotation({ x: rot.x, y: rot.y, z: rot.z, w: rot.w }, true);
         let col;
-        if (spec.cuboid) {
-          col = RAPIER.ColliderDesc.cuboid(spec.cuboid.x, spec.cuboid.y, spec.cuboid.z)
-            .setDensity(spec.density).setFriction(0.4).setCollisionGroups(spec.group);
-        } else if (spec.ball) {
-          col = RAPIER.ColliderDesc.ball(spec.ball).setDensity(spec.density).setFriction(0.35).setCollisionGroups(spec.group);
+        if (spec.kind === 'remote') {
+          col = RAPIER.ColliderDesc.cuboid(remoteHalf.x, remoteHalf.y, remoteHalf.z)
+            .setTranslation(0, remoteCenterY, 0)
+            .setDensity(remoteDensity).setFriction(0.4).setCollisionGroups(G_BUD);
+        } else if (spec.kind === 'ear') {
+          col = RAPIER.ColliderDesc.capsule(earHalfH, earR)
+            .setTranslation(0, earCenterY, 0)
+            .setDensity(budDensity).setFriction(0.35).setCollisionGroups(G_BUD);
         } else {
           col = RAPIER.ColliderDesc.ball(segR).setDensity(130).setCollisionGroups(G_NONE);
         }
@@ -561,14 +637,20 @@ function buildEarbuds() {
         joint(prev, prevAnchor, b, localTop);
         const obj = spec.mesh ? spec.mesh() : new THREE.Mesh(segGeo, cordMat);
         if (!spec.mesh) obj.visible = false;
-        if (rot) obj.quaternion.copy(rot);
         addPart(spec.name, b, obj, spec.lane ? zLane : undefined);
         if (spec.kick) parts[parts.length - 1].kick = true;
         obj.position.set(x, y, z);
         objs.push(obj);
         prev = b;
-        prevAnchor = { x: 0, y: -half, z: 0 };
-        anchorWorld.set(x, y - half, z);
+        if (spec.kind === 'remote') {
+          prevAnchor = { x: 0, y: remoteBottomM, z: 0 };
+          anchorWorld.set(x, y + remoteBottomM, z);
+        } else if (spec.kind === 'ear') {
+          prevAnchor = { x: 0, y: 0, z: 0 };
+        } else {
+          prevAnchor = { x: 0, y: -half, z: 0 };
+          anchorWorld.set(x, y - half, z);
+        }
       });
       const mesh = new THREE.Mesh(new THREE.BufferGeometry(), cordMat);
       mesh.frustumCulled = false;
@@ -579,11 +661,15 @@ function buildEarbuds() {
         points: () => {
           const p0 = knotLocal[key].clone();
           bow.localToWorld(p0);
-          return [p0, ...objs.map((o, i) => {
-            if (i !== objs.length - 1) return o.position.clone();
-            o.updateWorldMatrix(true, false);
-            return o.localToWorld(stemTipSketch(side).clone());
-          })];
+          const pts = [p0];
+          objs.forEach(o => {
+            pts.push(o.position.clone());
+            if (o.userData.kind === 'remote') {
+              o.updateWorldMatrix(true, false);
+              pts.push(o.localToWorld(new THREE.Vector3(0, remoteBottomY, 0)));
+            }
+          });
+          return pts;
         }
       });
     }
@@ -591,31 +677,23 @@ function buildEarbuds() {
     const seg = (name) => ({ name, damp: cordDamp });
     const left = [];
     for (let i = 0; i < 6; i++) left.push(seg(`bar_cL${i}`));
-    left.push({
-      name: 'bar_remote', damp: budDamp, mesh: makeRemote, kick: true, lane: true,
-      cuboid: remoteHalf, density: remoteDensity, group: G_BUD
-    });
+    left.push({ name: 'bar_remote', damp: budDamp, mesh: makeRemote, kick: true, lane: true, kind: 'remote' });
     for (let i = 0; i < 4; i++) left.push(seg(`bar_cL${i + 6}`));
-    left.push({
-      name: 'bar_earL', damp: budDamp, mesh: () => makeEarbud(-1), kick: true,
-      ball: earR * S, density: budDensity, group: G_BUD
-    });
+    left.push({ name: 'bar_earL', damp: budDamp, mesh: () => makeEarbud(false), kick: true, kind: 'ear' });
     const right = [];
     for (let i = 0; i < 9; i++) right.push(seg(`bar_cR${i}`));
-    right.push({
-      name: 'bar_earR', damp: budDamp, mesh: () => makeEarbud(1), kick: true,
-      ball: earR * S, density: budDensity, group: G_BUD
-    });
-    hang(-1, left, leftSlack);
-    hang(1, right, rightSlack);
+    right.push({ name: 'bar_earR', damp: budDamp, mesh: () => makeEarbud(true), kick: true, kind: 'ear' });
+    hang(-1, left, leftSlackM);
+    hang(1, right, rightSlackM);
+    metrics.leftSlackM = leftSlackM;
+    metrics.rightSlackM = rightSlackM;
   }
 
   return {
-    bow, scale: S, cordWorld, cordSketch: CORD, sketchH, targetH: TARGET_H, bowMass, segMass, budMass, remoteMass,
-    segR, anchorY, loop: { ry: loopRy, rz: loopRz, clearH: 2 * (loopRy - CORD) * S, clearW: 2 * (loopRz - CORD) * S },
-    side: { w: 0.14, h: 0.20 },
-    leftSlack, rightSlack, leftSegs: 10, rightSegs: 9,
-    bowHalf, bowDensity, budDensity, remoteDensity, cordDamp, budDamp,
+    bow, loopGroup, scale: S, cordWorld, cordSketch: CORD, sketchH, bowMass, segMass,
+    segR, thread, metrics,
+    loop: { ry: loopRy, rz: loopRz, clearH: 2 * (loopRy - CORD) * S, clearW: 2 * (loopRz - CORD) * S },
+    leftSegs: 10, rightSegs: 9, cordDamp, budDamp,
     updateCords, spawn
   };
 }
@@ -889,6 +967,17 @@ function keepBarFacing() {
   const k = 4;
   p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
 }
+// The top loop is a spherical joint on the ring and another on the knot, so twist
+// about the line between those anchors is free — the same freedom a chain link has,
+// but the bow pulls this one off edge-on. Nudge pitch and yaw back. In-plane swing (z) stays free.
+function keepLoopEdgeOn() {
+  const p = parts.find(q => q.name === 'bar_loop');
+  if (!p) return;
+  const q = p.body.rotation(), w = p.body.angvel();
+  _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
+  const k = 6;
+  p.body.setAngvel({ x: w.x * 0.8 - _eu.x * k, y: w.y * 0.8 - _eu.y * k, z: w.z }, true);
+}
 
 function stepSim() {
   // cursor chases the mouse; the engine derives its velocity from the motion
@@ -905,7 +994,7 @@ function stepSim() {
     b.applyImpulse({ x: 0, y: 0, z: -(z - target) * CFG.zSpring * STEP * b.mass() }, true);
   }
   keepRingFacing();
-  for (let s = 0; s < CFG.substeps; s++) { clampVelocities(); keepBarFacing(); world.step(); }
+  for (let s = 0; s < CFG.substeps; s++) { clampVelocities(); keepBarFacing(); keepLoopEdgeOn(); world.step(); }
   clampVelocities();
   if (rec.on) rec.frames.push(snapshot());
 }
