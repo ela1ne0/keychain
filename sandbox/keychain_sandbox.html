@@ -56,6 +56,7 @@ const CFG = {
   gravity: -18,           // stronger than Earth = snappier, matches the ~1.5 s swing I measured
   ringR: 0.34, ringY: 2.4,
   linkLen: 0.10,           // center-to-center spacing between chain links
+  ball: { r: 0.012, pitch: 0.026, density: 1000 }, // ball-chain beads. Density is above the link value so the small bodies don't whip.
   linkDamp: [0.40, 0.50],  // [linear, angular]
   charmDamp: [0.70, 1.30],
   ringDamp: [0.30, 2.00],
@@ -158,7 +159,7 @@ const CHARMS = [
     },
     collider: (RA) => RA.ColliderDesc.cuboid(0.21, 0.23, 0.045) },
 
-  { name: 'barrel', links: 5, angle: 0, z: 0.17, anchorY: 0.235,
+  { name: 'barrel', links: 5, chainStyle: 'ball', angle: 0, z: 0.17, anchorY: 0.235,
     build() {
       const g = new THREE.Group();
       const s = new THREE.Shape(); s.absarc(0, 0, 0.2, 0, Math.PI * 2, false); hole(s, 0, 0, 0.13);
@@ -251,22 +252,39 @@ const threadOff = innerTop - RING_TUBE;                     // where the ring tu
 const mkLink = () => { const g = new THREE.TorusGeometry(LINK.a, LINK.r, 10, 28); g.scale(1, LINK.s, 1); return g; };
 const linkGeoFlat = mkLink();                               // loop faces the camera
 const linkGeoSide = mkLink().rotateY(Math.PI / 2);          // loop edge-on: this is the one that wraps the ring
+const beadGeo = new THREE.SphereGeometry(CFG.ball.r, 24, 16);
+const neckGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35, Math.max(CFG.ball.pitch - CFG.ball.r * 1.15, 0.004), 12);
+const stemGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35, CFG.linkLen / 2 - CFG.ball.r, 12);
+const claspGeo = new THREE.CapsuleGeometry(0.014, 0.05, 8, 16); // ball-chain connector, near the charm
 
 const _q = new THREE.Quaternion(), _off = new THREE.Vector3();
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
-  const run = threadOff + (c.links - 1) * CFG.linkLen + CFG.linkLen / 2 + c.anchorY;
+  const half = CFG.linkLen / 2;
+  const ball = c.chainStyle === 'ball';
+  const nLinks = ball ? 1 : c.links;                                     // ball chains keep only the ring-threading link
+  const pitch = CFG.ball.pitch;
+  const beadHalf = pitch / 2;
+  // The connector is longer than one bead slot, so it takes its own gap. N is chosen so the
+  // hang below the threading link still matches the oval chain it replaces.
+  const claspHalf = 0.05 / 2 + 0.014;
+  const neckGap = Math.max(pitch - 2 * CFG.ball.r, 0.001);
+  const claspStep = claspHalf + neckGap + CFG.ball.r;
+  const target = (c.links - 1) * CFG.linkLen;
+  const tail = half - beadHalf;                                          // last bead uses the oval link's bottom anchor
+  const nBeads = ball ? Math.max(2, Math.round((target - 2 * claspStep - tail) / pitch) + 2) : 0;
+  const beadSpan = ball ? (nBeads - 2) * pitch + 2 * claspStep + tail : 0;
+  const run = threadOff + (nLinks - 1) * CFG.linkLen + half + beadSpan + c.anchorY;
   const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
   _q.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi)));
   const qd = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
 
   let prevBody = ringBody, prevAnchor = att;
   const P = new THREE.Vector3(att.x, ringCY + att.y, 0);                 // world position of the current attach point
-  const half = CFG.linkLen / 2;
 
-  for (let i = 0; i < c.links; i++) {
+  for (let i = 0; i < nLinks; i++) {
     const top = i === 0 ? threadOff : half;                              // link-local y of the joint above it
     _off.set(0, top, 0).applyQuaternion(_q);
     const lb = dyn(P.x - _off.x, P.y - _off.y, P.z - _off.z, CFG.linkDamp);
@@ -277,6 +295,34 @@ for (const c of CHARMS) {
     prevBody = lb; prevAnchor = { x: 0, y: -half, z: 0 };
     P.set(P.x - _off.x, P.y - _off.y, P.z - _off.z);                     // link center
     P.add(_off.set(0, -half, 0).applyQuaternion(_q));                    // -> its bottom joint
+  }
+
+  const claspAt = nBeads - 2;                                            // 2nd-to-last element: the connector barrel
+  for (let i = 0; i < nBeads; i++) {
+    const isClasp = i === claspAt;
+    const isLast = i === nBeads - 1;
+    const reach = isClasp ? claspStep - beadHalf : beadHalf;            // joint above this body
+    const drop = isClasp ? claspStep - beadHalf : (isLast ? half : beadHalf);
+    _off.set(0, reach, 0).applyQuaternion(_q);
+    const bb = dyn(P.x - _off.x, P.y - _off.y, P.z - _off.z, CFG.linkDamp);
+    bb.setRotation(qd, true);
+    world.createCollider(RAPIER.ColliderDesc.ball(CFG.ball.r).setDensity(CFG.ball.density).setCollisionGroups(G_NONE), bb);
+    joint(prevBody, prevAnchor, bb, { x: 0, y: reach, z: 0 });
+    const mesh = new THREE.Mesh(isClasp ? claspGeo : beadGeo, M.chrome);
+    if (!isClasp && !isLast) {
+      const neck = new THREE.Mesh(neckGeo, M.chrome);
+      neck.position.y = -beadHalf;
+      mesh.add(neck);
+    }
+    if (isLast) {                                                    // pin down into the same lug anchor the oval link used
+      const stem = new THREE.Mesh(stemGeo, M.chrome);
+      stem.position.y = -(CFG.ball.r + half) / 2;
+      mesh.add(stem);
+    }
+    addPart(`${c.name}_b${i}`, bb, mesh);
+    prevBody = bb; prevAnchor = { x: 0, y: -drop, z: 0 };
+    P.set(P.x - _off.x, P.y - _off.y, P.z - _off.z);
+    P.add(_off.set(0, -drop, 0).applyQuaternion(_q));
   }
 
   const cb = dyn(P.x, P.y - c.anchorY, P.z, CFG.charmDamp);
