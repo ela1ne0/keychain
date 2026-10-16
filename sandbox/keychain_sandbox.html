@@ -43,6 +43,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 await RAPIER.init();
@@ -163,6 +164,8 @@ const lug = (y, mat = M.steel) => {      // tiny eyelet the chain threads throug
   m.position.y = y; return m;
 };
 
+const EGG_SCALE = 1.15; // egg body only; the bead loop and split ring stay the size they are
+
 /* Egg proportions from the reference: width/height 0.80, depth 0.72×width,
    widest about 37% up from the bottom. Cross-section is a superellipse so the
    faces are domed and the edge is a broad fillet. Origin is the eyelet hole. */
@@ -230,6 +233,220 @@ function eggShellGeometry(m, segs) {
   geo.computeVertexNormals();
   return geo;
 }
+function buildEggBoard(g, m, screen) {
+  const { width, zs } = m;
+  const { screenY, bezelW } = screen;
+  const inset = 0.12;
+  const thick = 0.035 * width;                         // slab thickness, in egg-width units
+  const right = [];
+  for (const p of m.pts) {
+    if (p.x < 0.028) continue;
+    right.push(new THREE.Vector2(p.x * (1 - inset), p.y));
+  }
+  const ring = [];
+  for (let i = 0; i < right.length; i++) ring.push(new THREE.Vector2(-right[i].x, right[i].y));
+  for (let i = right.length - 1; i >= 0; i--) ring.push(new THREE.Vector2(right[i].x, right[i].y));
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of ring) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
+  const spanX = maxX - minX, spanY = maxY - minY;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#1f4d4a';
+  ctx.fillRect(0, 0, 1024, 1024);
+  const px = x => (x - minX) / spanX * 1024;
+  const py = y => (maxY - y) / spanY * 1024;
+  let seed = 19;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const clear = { x0: px(-bezelW / 2), x1: px(bezelW / 2), y0: py(screenY + bezelW / 2), y1: py(screenY - bezelW / 2) };
+  function via(x, y) {
+    const r = 5 + rnd() * 3;
+    ctx.beginPath(); ctx.fillStyle = '#c9a063'; ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.fillStyle = '#142e2c'; ctx.arc(x, y, r * 0.4, 0, Math.PI * 2); ctx.fill();
+  }
+  function bus(pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    via(pts[0][0], pts[0][1]);
+    via(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+  }
+  ctx.strokeStyle = '#c9a063';
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+  const bands = [
+    [40, 70, 4, [[40, 0], [250, 0], [310, -60], [470, -60]]],
+    [40, 150, 3, [[40, 0], [180, 0], [230, 50], [300, 50]]],
+    [700, 80, 5, [[700, 0], [860, 0], [920, 60], [980, 60]]],
+    [720, 200, 4, [[980, 0], [820, 0], [760, 60], [700, 60]]],
+    [60, 780, 4, [[40, 0], [220, 0], [280, -60], [460, -60]]],
+    [540, 820, 3, [[540, 0], [760, 0], [820, 50], [980, 50]]],
+    [80, 900, 5, [[60, 0], [300, 0], [360, -40], [640, -40], [700, 0], [960, 0]]]
+  ];
+  for (const [x, y, n, segs] of bands) {
+    for (let k = 0; k < n; k++) {
+      bus(segs.map(([sx, sy]) => [x + sx, y + sy + k * 9]));
+    }
+  }
+  ctx.fillStyle = '#d7b56e';
+  for (let row = 0; row < 2; row++) {
+    for (let i = 0; i < 5; i++) ctx.fillRect(70 + i * 30, 930 + row * 18, 22, 10);
+    for (let i = 0; i < 4; i++) ctx.fillRect(760 + i * 30, 940 + row * 16, 22, 10);
+  }
+  ctx.strokeStyle = '#c9a063';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(48, 250, 86, 86);
+  ctx.strokeRect(860, 300, 78, 92);
+  ctx.strokeRect(70, 620, 100, 70);
+  ctx.fillStyle = '#1f4d4a';
+  const cr = (clear.x1 - clear.x0) * 0.12;
+  ctx.beginPath();
+  ctx.moveTo(clear.x0 + cr, clear.y0);
+  ctx.lineTo(clear.x1 - cr, clear.y0);
+  ctx.quadraticCurveTo(clear.x1, clear.y0, clear.x1, clear.y0 + cr);
+  ctx.lineTo(clear.x1, clear.y1 - cr);
+  ctx.quadraticCurveTo(clear.x1, clear.y1, clear.x1 - cr, clear.y1);
+  ctx.lineTo(clear.x0 + cr, clear.y1);
+  ctx.quadraticCurveTo(clear.x0, clear.y1, clear.x0, clear.y1 - cr);
+  ctx.lineTo(clear.x0, clear.y0 + cr);
+  ctx.quadraticCurveTo(clear.x0, clear.y0, clear.x0 + cr, clear.y0);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const bump = tex.clone();
+  bump.colorSpace = THREE.NoColorSpace;
+  const frontMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.08,
+    bumpMap: bump, bumpScale: 0.015, roughness: 0.45, metalness: 0.02
+  });
+  const sideMat = new THREE.MeshStandardMaterial({ color: 0x1f4d4a, roughness: 0.45, metalness: 0.02 });
+  const blackMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.55, metalness: 0.04 });
+  const silverMat = new THREE.MeshStandardMaterial({ color: 0xc5c8ce, roughness: 0.32, metalness: 0.8 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xc6a96a, roughness: 0.4, metalness: 0.65 });
+
+  function face(z, ccw) {
+    const positions = [0, (minY + maxY) / 2, z];
+    const uvs = [((0 - minX) / spanX), (((minY + maxY) / 2 - minY) / spanY)];
+    for (const p of ring) {
+      positions.push(p.x, p.y, z);
+      uvs.push((p.x - minX) / spanX, (p.y - minY) / spanY);
+    }
+    const idx = [];
+    for (let i = 0; i < ring.length; i++) {
+      const b = 1 + i, c = 1 + (i + 1) % ring.length;
+      if (ccw) idx.push(0, b, c); else idx.push(0, c, b);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return geo;
+  }
+  const front = new THREE.Mesh(face(thick / 2, true), frontMat);
+  front.renderOrder = 0;
+  front.name = 'egg-board';
+  g.add(front);
+  const sidePos = [], sideUv = [], sideIdx = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const base = sidePos.length / 3;
+    sidePos.push(a.x, a.y, thick / 2, b.x, b.y, thick / 2, b.x, b.y, -thick / 2, a.x, a.y, -thick / 2);
+    sideUv.push(0, 1, 1, 1, 1, 0, 0, 0);
+    sideIdx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  }
+  const sideGeo = new THREE.BufferGeometry();
+  sideGeo.setAttribute('position', new THREE.Float32BufferAttribute(sidePos, 3));
+  sideGeo.setAttribute('uv', new THREE.Float32BufferAttribute(sideUv, 2));
+  sideGeo.setIndex(sideIdx);
+  sideGeo.computeVertexNormals();
+  const back = face(-thick / 2, false);
+  const shell = mergeGeometries([sideGeo, back]);
+  shell.computeVertexNormals();
+  const sideMesh = new THREE.Mesh(shell, sideMat);
+  sideMesh.renderOrder = 0;
+  sideMesh.name = 'egg-board-side';
+  g.add(sideMesh);
+
+  const z0 = thick / 2;
+  const black = [], silver = [];
+  const chip = 0.09 * width, chipT = 0.012;
+  const chipX = -0.04, chipY = screenY - bezelW * 0.5 - chip * 0.85;
+  const chipGeo = new THREE.BoxGeometry(chip, chip, chipT);
+  chipGeo.translate(chipX, chipY, z0 + chipT / 2);
+  black.push(chipGeo);
+  const pinW = chip * 0.055, pinL = chip * 0.16, pinT = chipT * 0.22;
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 5; i++) {
+      const along = (i - 2) * chip * 0.16;
+      const pxG = new THREE.BoxGeometry(pinL, pinW, pinT);
+      pxG.translate(chipX + side * (chip / 2 + pinL / 2), chipY + along, z0 + pinT / 2);
+      silver.push(pxG);
+      const pyG = new THREE.BoxGeometry(pinW, pinL, pinT);
+      pyG.translate(chipX + along, chipY + side * (chip / 2 + pinL / 2), z0 + pinT / 2);
+      silver.push(pyG);
+    }
+  }
+  const caps = [[0.10, screenY], [-0.058, screenY - bezelW * 0.95], [0.055, screenY - bezelW * 1.02]];
+  for (const [x, y] of caps) {
+    const h = 0.016, r = 0.02;
+    const body = new THREE.CylinderGeometry(r, r, h, 16);
+    body.rotateX(Math.PI / 2);
+    body.translate(x, y, z0 + h / 2);
+    black.push(body);
+    const topC = new THREE.CylinderGeometry(r * 0.92, r * 0.92, 0.003, 16);
+    topC.rotateX(Math.PI / 2);
+    topC.translate(x, y, z0 + h + 0.0015);
+    silver.push(topC);
+  }
+  const resistors = [[-0.005, chipY + chip * 0.15], [0.012, chipY - chip * 0.2], [-0.012, chipY - chip * 0.55], [0.02, chipY + chip * 0.55]];
+  for (const [x, y] of resistors) {
+    const rw = 0.012, rh = 0.0045, rt = 0.003;
+    const body = new THREE.BoxGeometry(rw, rh, rt);
+    body.translate(x, y, z0 + rt / 2);
+    black.push(body);
+    for (const end of [-1, 1]) {
+      const cap = new THREE.BoxGeometry(rw * 0.18, rh * 1.02, rt * 1.05);
+      cap.translate(x + end * rw * 0.4, y, z0 + rt / 2);
+      silver.push(cap);
+    }
+  }
+  const battR = 0.07 * width, battT = 0.025;
+  const batt = new THREE.CylinderGeometry(battR, battR, battT, 24);
+  batt.rotateX(Math.PI / 2);
+  batt.translate(0, screenY - bezelW * 1.22, z0 + battT / 2);
+  silver.push(batt);
+
+  class Antenna extends THREE.Curve {
+    getPoint(t) {
+      const a = t * Math.PI * 2;
+      return new THREE.Vector3(Math.cos(a) * 0.02, Math.sin(a) * 0.009, 0);
+    }
+  }
+  const ant = new THREE.TubeGeometry(new Antenna(), 28, 0.00115, 5, true);
+  ant.translate(0, screenY + bezelW * 0.72, z0 + 0.0012);
+
+  const blackMesh = new THREE.Mesh(mergeGeometries(black), blackMat);
+  const silverMesh = new THREE.Mesh(mergeGeometries(silver), silverMat);
+  const goldMesh = new THREE.Mesh(ant, goldMat);
+  for (const mesh of [blackMesh, silverMesh, goldMesh]) {
+    mesh.renderOrder = 0;
+    g.add(mesh);
+  }
+  blackMesh.name = 'egg-parts';
+  silverMesh.name = 'egg-silver';
+  goldMesh.name = 'egg-antenna';
+  return thick / width;
+}
+
 function buildEgg() {
   const m = eggMetrics();
   const { H, top, width, zScale, maxR, maxY } = m;
@@ -261,33 +478,6 @@ function buildEgg() {
   seam.position.y = maxY;
   seam.renderOrder = 1;
   g.add(seam);
-
-  const hw = {
-    pcb: new THREE.MeshStandardMaterial({ color: 0x243056, roughness: 0.85, metalness: 0.05 }),
-    cell: new THREE.MeshStandardMaterial({ color: 0xc5c8ce, roughness: 0.35, metalness: 0.75 }),
-    lcd: new THREE.MeshStandardMaterial({ color: 0x161c28, roughness: 0.55, metalness: 0.05 }),
-    gold: new THREE.MeshStandardMaterial({ color: 0xc6a96a, roughness: 0.4, metalness: 0.65 }),
-    silver: new THREE.MeshStandardMaterial({ color: 0xb7bcc4, roughness: 0.32, metalness: 0.8 })
-  };
-  const hwW = 0.282644, hwH = 0.42;               // hardware stays the size it had in the previous shell
-  const midY = top - hwH * 0.5;
-  const pcb = new THREE.Mesh(new RoundedBoxGeometry(hwW * 0.72, hwH * 0.62, 0.008, 3, 0.012), hw.pcb);
-  pcb.position.y = midY;
-  g.add(pcb);
-  const cell = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.012, 16), hw.cell);
-  cell.rotation.x = Math.PI / 2;
-  cell.position.set(-hwW * 0.16, midY - hwH * 0.08, 0);
-  g.add(cell);
-  for (const [x, mat] of [[-0.02, hw.gold], [0.012, hw.silver], [0.034, hw.gold]]) {
-    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.006, 10, 8), mat);
-    dot.position.set(x, midY + hwH * 0.16, 0.01);
-    g.add(dot);
-  }
-  const oldScreen = hwW * 0.45;
-  const lcd = new THREE.Mesh(new RoundedBoxGeometry(oldScreen * 1.04, oldScreen * 1.04, 0.012, 3, 0.008), hw.lcd);
-  lcd.position.set(0, top - hwH * 0.38, 0.012);
-  g.add(lcd);
-  pcb.renderOrder = cell.renderOrder = lcd.renderOrder = 0;
 
   // Screen: outer rounded square is 52% of the egg. Only the bezel stands proud.
   const bezelW = width * 0.52;
@@ -450,6 +640,8 @@ function buildEgg() {
     buttons.push({ x, y, z, top: z + proud });
   }
 
+  const boardThick = buildEggBoard(g, m, { screenY, bezelW });
+
   const eyeR = 0.016, eyeTube = 0.005;
   const eye = new THREE.Mesh(new THREE.TorusGeometry(eyeR, eyeTube, 12, 28), shellMat);
   eye.rotation.x = Math.PI / 2;                     // hole along Y, so the bead loop drops through it
@@ -469,9 +661,11 @@ function buildEgg() {
     glassRecess: +((frontZ - glassFront) / width).toFixed(4),
     glassBelowShell: +((zCenter - glassFront) / width).toFixed(4),
     screenY: +screenY.toFixed(4), zCenter: +zCenter.toFixed(4),
-    frontZ: +frontZ.toFixed(4), glassFront: +glassFront.toFixed(4), buttons
+    frontZ: +frontZ.toFixed(4), glassFront: +glassFront.toFixed(4), buttons,
+    boardThick: +boardThick.toFixed(4)
   };
   g.userData.zs = zs;
+  g.scale.setScalar(EGG_SCALE);                         // eyelet stays at the origin, which is the chain anchor
   return g;
 }
 
@@ -1324,10 +1518,10 @@ function spawnEggLoop(c, att) {
   const hullPts = [];
   for (let j = 0; j < m.pts.length; j += 4) {
     const a = m.pts[j].x, y = m.pts[j].y;
-    if (a < 0.004) { hullPts.push(0, y, 0); continue; }
+    if (a < 0.004) { hullPts.push(0, y * EGG_SCALE, 0); continue; }
     for (let k = 0; k < 8; k++) {
       const t = (k / 8) * Math.PI * 2;
-      hullPts.push(eggShapePow(Math.cos(t), m.e) * a, y, eggShapePow(Math.sin(t), m.e) * a * m.zScale);
+      hullPts.push(eggShapePow(Math.cos(t), m.e) * a * EGG_SCALE, y * EGG_SCALE, eggShapePow(Math.sin(t), m.e) * a * m.zScale * EGG_SCALE);
     }
   }
   const hull = new Float32Array(hullPts);
@@ -1633,7 +1827,7 @@ renderer.setAnimationLoop(now => {
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, sketchbook, earbuds, get eggLoop() { return eggLoopMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, sketchbook, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
