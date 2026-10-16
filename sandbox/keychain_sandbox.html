@@ -163,35 +163,101 @@ const lug = (y, mat = M.steel) => {      // tiny eyelet the chain threads throug
   m.position.y = y; return m;
 };
 
-/* Flat icy-blue egg. Origin is the eyelet hole the ball chain passes through. */
-function buildEgg() {
-  const H = 0.42, top = -0.052, R = 0.178;
-  const g = new THREE.Group();
+/* Egg proportions from the reference: width/height 0.80, depth 0.72×width,
+   widest about 37% up from the bottom. Cross-section is a superellipse so the
+   faces are domed and the edge is a broad fillet. Origin is the eyelet hole. */
+function eggShapePow(v, e) { return Math.sign(v) * Math.pow(Math.abs(v), e); }
+function eggMetrics() {
+  const H = 0.40, top = -0.052, asym = 0.26, zScale = 0.72, n = 3.2, maxR = 0.16;
+  const e = 2 / n;
+  const shape = t => {
+    const v = 1 - 2 * t;
+    return Math.sqrt(Math.max(0, (1 - v * v) / (1 + 2 * asym * v + asym * asym)));
+  };
+  let shapeMax = 0, maxT = 0;
+  for (let i = 0; i <= 400; i++) {
+    const s = shape(i / 400);
+    if (s > shapeMax) { shapeMax = s; maxT = i / 400; }
+  }
+  const R = maxR / shapeMax;
   const pts = [];
-  let maxR = 0, maxY = top;
-  for (let i = 0; i <= 32; i++) {
-    const t = i / 32;                              // 0 at the top, 1 at the bottom
-    const u = Math.PI * (1 - t);
-    const rad = Math.sin(u) * (0.76 + 0.24 * Math.cos(u)) * R;
-    const y = top - t * H;
-    if (rad > maxR) { maxR = rad; maxY = y; }
+  let peak = 0, maxY = top;
+  for (let i = 0; i <= 64; i++) {
+    const t = i / 64, rad = shape(t) * R, y = top - t * H;
+    if (rad > peak) { peak = rad; maxY = y; }
     pts.push(new THREE.Vector2(rad, y));
   }
-  const width = maxR * 2;
+  const width = peak * 2;
+  function radiusAt(y) {
+    if (y >= pts[0].y) return pts[0].x;
+    if (y <= pts[pts.length - 1].y) return pts[pts.length - 1].x;
+    for (let i = 1; i < pts.length; i++) {
+      if (y >= pts[i].y) {
+        const a = pts[i - 1], b = pts[i];
+        return a.x + (b.x - a.x) * ((a.y - y) / (a.y - b.y));
+      }
+    }
+    return 0;
+  }
+  function zs(x, y) {
+    const a = radiusAt(y), ax = Math.abs(x);
+    if (a <= ax) return 0;
+    const b = zScale * a;
+    return b * Math.pow(1 - Math.pow(ax / a, n), 1 / n);
+  }
+  return { H, top, asym, zScale, n, e, maxR: peak, maxY, maxT, pts, width, radiusAt, zs };
+}
+function eggShellGeometry(m, segs) {
+  const positions = [], indices = [];
+  const rings = m.pts.length;
+  for (let j = 0; j < rings; j++) {
+    const a = m.pts[j].x, y = m.pts[j].y, b = a * m.zScale;
+    for (let i = 0; i < segs; i++) {
+      const t = (i / segs) * Math.PI * 2;
+      positions.push(eggShapePow(Math.cos(t), m.e) * a, y, eggShapePow(Math.sin(t), m.e) * b);
+    }
+  }
+  for (let j = 0; j < rings - 1; j++) {
+    for (let i = 0; i < segs; i++) {
+      const i2 = (i + 1) % segs;
+      const a = j * segs + i, b = j * segs + i2, c = (j + 1) * segs + i, d = (j + 1) * segs + i2;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+function buildEgg() {
+  const m = eggMetrics();
+  const { H, top, width, zScale, maxR, maxY } = m;
+  const g = new THREE.Group();
+  const { zs } = m;
+
   const shellMat = new THREE.MeshPhysicalMaterial({
     color: 0x9fd0f2, transmission: 0.6, thickness: 0.5, ior: 1.4,
     roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.1,
     transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
     attenuationColor: 0x6ab0e8, attenuationDistance: 0.6
   });
-  const shell = new THREE.Mesh(new THREE.LatheGeometry(pts, 48), shellMat);
-  shell.scale.z = 0.45;                            // thick disc: depth is 0.45 of the width
+  const shell = new THREE.Mesh(eggShellGeometry(m, 56), shellMat);
   shell.renderOrder = 1;
+  shell.name = 'egg-shell';
   g.add(shell);
 
-  const seam = new THREE.Mesh(new THREE.TorusGeometry(maxR, 0.0035, 6, 48), shellMat);
-  seam.rotation.x = Math.PI / 2;
-  seam.scale.z = 0.45;
+  class SeamCurve extends THREE.Curve {
+    getPoint(t) {
+      const a = t * Math.PI * 2;
+      return new THREE.Vector3(
+        eggShapePow(Math.cos(a), m.e) * maxR,
+        0,
+        eggShapePow(Math.sin(a), m.e) * maxR * zScale
+      );
+    }
+  }
+  const seam = new THREE.Mesh(new THREE.TubeGeometry(new SeamCurve(), 64, 0.0022, 6, true), shellMat);
   seam.position.y = maxY;
   seam.renderOrder = 1;
   g.add(seam);
@@ -201,53 +267,211 @@ function buildEgg() {
     cell: new THREE.MeshStandardMaterial({ color: 0xc5c8ce, roughness: 0.35, metalness: 0.75 }),
     lcd: new THREE.MeshStandardMaterial({ color: 0x161c28, roughness: 0.55, metalness: 0.05 }),
     gold: new THREE.MeshStandardMaterial({ color: 0xc6a96a, roughness: 0.4, metalness: 0.65 }),
-    silver: new THREE.MeshStandardMaterial({ color: 0xb7bcc4, roughness: 0.32, metalness: 0.8 }),
-    glass: new THREE.MeshStandardMaterial({ color: 0xd7f2ff, roughness: 0.18, metalness: 0.02 }),
-    btn: new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.42, metalness: 0 })
+    silver: new THREE.MeshStandardMaterial({ color: 0xb7bcc4, roughness: 0.32, metalness: 0.8 })
   };
-  const midY = top - H * 0.5;
-  const pcb = new THREE.Mesh(new RoundedBoxGeometry(width * 0.72, H * 0.62, 0.008, 3, 0.012), hw.pcb);
+  const hwW = 0.282644, hwH = 0.42;               // hardware stays the size it had in the previous shell
+  const midY = top - hwH * 0.5;
+  const pcb = new THREE.Mesh(new RoundedBoxGeometry(hwW * 0.72, hwH * 0.62, 0.008, 3, 0.012), hw.pcb);
   pcb.position.y = midY;
   g.add(pcb);
   const cell = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.012, 16), hw.cell);
   cell.rotation.x = Math.PI / 2;
-  cell.position.set(-width * 0.16, midY - H * 0.08, 0);
+  cell.position.set(-hwW * 0.16, midY - hwH * 0.08, 0);
   g.add(cell);
   for (const [x, mat] of [[-0.02, hw.gold], [0.012, hw.silver], [0.034, hw.gold]]) {
     const dot = new THREE.Mesh(new THREE.SphereGeometry(0.006, 10, 8), mat);
-    dot.position.set(x, midY + H * 0.16, 0.01);
+    dot.position.set(x, midY + hwH * 0.16, 0.01);
     g.add(dot);
   }
-
-  const screenW = width * 0.45;
-  const screenY = top - H * 0.38;
-  const lcd = new THREE.Mesh(new RoundedBoxGeometry(screenW * 1.04, screenW * 1.04, 0.012, 3, 0.008), hw.lcd);
-  lcd.position.set(0, screenY, 0.012);
+  const oldScreen = hwW * 0.45;
+  const lcd = new THREE.Mesh(new RoundedBoxGeometry(oldScreen * 1.04, oldScreen * 1.04, 0.012, 3, 0.008), hw.lcd);
+  lcd.position.set(0, top - hwH * 0.38, 0.012);
   g.add(lcd);
-  const pane = new THREE.Mesh(new RoundedBoxGeometry(screenW, screenW, 0.008, 4, 0.012), hw.glass);
-  pane.position.set(0, screenY, maxR * 0.45 * 0.62);
-  pane.renderOrder = 2;
-  g.add(pane);
-
-  const btnR = width * 0.035;
-  const btnY = top - H * 0.84;
-  const btnZ = Math.sin(Math.PI * 0.16) * (0.76 + 0.24 * Math.cos(Math.PI * 0.16)) * R * 0.45 + btnR * 0.55;
-  for (let i = -1; i <= 1; i++) {
-    const b = new THREE.Mesh(new THREE.SphereGeometry(btnR, 16, 12), hw.btn);
-    b.position.set(i * btnR * 2.7, btnY, btnZ);
-    b.renderOrder = 2;
-    g.add(b);
-  }
   pcb.renderOrder = cell.renderOrder = lcd.renderOrder = 0;
 
-  const eye = new THREE.Mesh(new THREE.TorusGeometry(0.028, LINK.r, 12, 28), shellMat);
-  eye.rotation.x = Math.PI / 2;                     // hole along Y, so the chain drops through it
+  // Screen: outer rounded square is 52% of the egg. Only the bezel stands proud.
+  const bezelW = width * 0.52;
+  const screenY = top - H * 0.5 + H * 0.12;         // center 12% of the height above the egg center
+  const zCenter = zs(0, screenY);
+  const frontZ = zCenter + 0.015 * width;           // bezel proud of the shell
+  const glassFront = frontZ - 0.03 * width;         // glass recessed into the pocket
+  const bezelR = bezelW * 0.12;
+  const frame = bezelW * 0.06;
+  const glassW = bezelW - 2 * frame;
+  const holeR = Math.max(0.002, bezelR - frame);
+  const lipDepth = 0.015 * width + 0.008;
+
+  const bezelMat = new THREE.MeshPhysicalMaterial({
+    color: 0xd4ecf9, roughness: 0.16, metalness: 0.04, clearcoat: 1, clearcoatRoughness: 0.06,
+    transmission: 0.08, thickness: 0.12, ior: 1.45, transparent: true, opacity: 1, depthWrite: true
+  });
+
+  function roundedSquare(w, h, r, hole) {
+    const s = hole ? new THREE.Path() : new THREE.Shape();
+    const x = -w / 2, y = -h / 2;
+    if (!hole) {
+      s.moveTo(x + r, y);
+      s.lineTo(x + w - r, y);
+      s.quadraticCurveTo(x + w, y, x + w, y + r);
+      s.lineTo(x + w, y + h - r);
+      s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      s.lineTo(x + r, y + h);
+      s.quadraticCurveTo(x, y + h, x, y + h - r);
+      s.lineTo(x, y + r);
+      s.quadraticCurveTo(x, y, x + r, y);
+    } else {
+      s.moveTo(x + r, y);
+      s.quadraticCurveTo(x, y, x, y + r);
+      s.lineTo(x, y + h - r);
+      s.quadraticCurveTo(x, y + h, x + r, y + h);
+      s.lineTo(x + w - r, y + h);
+      s.quadraticCurveTo(x + w, y + h, x + w, y + h - r);
+      s.lineTo(x + w, y + r);
+      s.quadraticCurveTo(x + w, y, x + w - r, y);
+      s.lineTo(x + r, y);
+    }
+    return s;
+  }
+  const lipShape = roundedSquare(bezelW, bezelW, bezelR, false);
+  lipShape.holes.push(roundedSquare(glassW + frame * 0.35, glassW + frame * 0.35, holeR, true));
+  const bevel = 0.0011;
+  const lip = new THREE.Mesh(new THREE.ExtrudeGeometry(lipShape, {
+    depth: Math.max(lipDepth - 2 * bevel, 0.004), bevelEnabled: true,
+    bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, curveSegments: 12
+  }), bezelMat);
+  // Seat the frame on the dome: every point of the lip is proud by the same amount,
+  // so the side view shows a lip rather than a flat plate sticking out of the shoulder.
+  const proud = 0.015 * width;
+  function seatOnShell(geo, y0, frontOf, thick) {
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    const z0 = bb.min.z, span = bb.max.z - z0;
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i) + y0;
+      const front = frontOf(zs(x, y));
+      const u = span > 1e-5 ? (pos.getZ(i) - z0) / span : 1;
+      pos.setZ(i, front - thick * (1 - u));
+    }
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+  }
+  seatOnShell(lip.geometry, screenY, shellZ => shellZ + proud, 0.03 * width + 0.006);
+  lip.position.set(0, screenY, 0);
+  lip.renderOrder = 3;
+  lip.name = 'egg-lip';
+  g.add(lip);
+
+  const shadeC = document.createElement('canvas');
+  shadeC.width = shadeC.height = 128;
+  const sctx = shadeC.getContext('2d');
+  sctx.fillStyle = '#ffffff';
+  sctx.fillRect(0, 0, 128, 128);
+  const shade = sctx.createLinearGradient(0, 0, 128, 128);
+  shade.addColorStop(0, 'rgba(70,100,120,0.55)');
+  shade.addColorStop(0.42, 'rgba(255,255,255,0.05)');
+  shade.addColorStop(1, 'rgba(255,255,255,0)');
+  sctx.fillStyle = shade;
+  sctx.fillRect(0, 0, 128, 128);
+  const shadeTex = new THREE.CanvasTexture(shadeC);
+  shadeTex.colorSpace = THREE.SRGBColorSpace;
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xcfe9f7, emissive: 0xc5e4f4, emissiveIntensity: 0.18,
+    map: shadeTex, roughness: 0.28, metalness: 0
+  });
+  const glass = new THREE.Mesh(new RoundedBoxGeometry(glassW, glassW, 0.0035, 4, holeR * 0.85), glassMat);
+  seatOnShell(glass.geometry, screenY, shellZ => shellZ + proud - 0.03 * width, 0.0035);
+  glass.position.set(0, screenY, 0);
+  glass.renderOrder = 4;
+  glass.name = 'egg-glass';
+  g.add(glass);
+
+  const hiC = document.createElement('canvas');
+  hiC.width = hiC.height = 128;
+  const hctx = hiC.getContext('2d');
+  hctx.clearRect(0, 0, 128, 128);
+  const topHi = hctx.createLinearGradient(0, 0, 0, 128);
+  topHi.addColorStop(0, 'rgba(255,255,255,0.85)');
+  topHi.addColorStop(0.22, 'rgba(255,255,255,0)');
+  hctx.fillStyle = topHi;
+  hctx.fillRect(0, 0, 128, 128);
+  const leftHi = hctx.createLinearGradient(0, 0, 128, 0);
+  leftHi.addColorStop(0, 'rgba(255,255,255,0.55)');
+  leftHi.addColorStop(0.28, 'rgba(255,255,255,0)');
+  hctx.fillStyle = leftHi;
+  hctx.fillRect(0, 0, 128, 128);
+  hctx.globalCompositeOperation = 'destination-out';
+  hctx.beginPath();
+  const inset = 18, rad = 16;
+  hctx.moveTo(inset + rad, inset);
+  hctx.lineTo(128 - inset - rad, inset);
+  hctx.quadraticCurveTo(128 - inset, inset, 128 - inset, inset + rad);
+  hctx.lineTo(128 - inset, 128 - inset - rad);
+  hctx.quadraticCurveTo(128 - inset, 128 - inset, 128 - inset - rad, 128 - inset);
+  hctx.lineTo(inset + rad, 128 - inset);
+  hctx.quadraticCurveTo(inset, 128 - inset, inset, 128 - inset - rad);
+  hctx.lineTo(inset, inset + rad);
+  hctx.quadraticCurveTo(inset, inset, inset + rad, inset);
+  hctx.fill();
+  const hiTex = new THREE.CanvasTexture(hiC);
+  hiTex.colorSpace = THREE.SRGBColorSpace;
+  const highlight = new THREE.Mesh(new THREE.PlaneGeometry(bezelW, bezelW, 12, 12),
+    new THREE.MeshBasicMaterial({ map: hiTex, transparent: true, depthWrite: false }));
+  seatOnShell(highlight.geometry, screenY, shellZ => shellZ + proud + 0.0004, 0);
+  highlight.position.set(0, screenY, 0);
+  highlight.renderOrder = 5;
+  g.add(highlight);
+
+  const collarMat = new THREE.MeshPhysicalMaterial({
+    color: 0x9fd0f2, roughness: 0.22, metalness: 0.02, clearcoat: 1, clearcoatRoughness: 0.12
+  });
+  const domeMat = new THREE.MeshPhysicalMaterial({
+    color: 0xf4f1ea, roughness: 0.16, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06
+  });
+  const btnR = width * 0.04;                          // diameter ≈ 8% of the egg width
+  const buttons = [];
+  const btnBase = screenY - bezelW / 2 - btnR * 2.15;
+  for (const [side, lift] of [[-1, btnR * 0.85], [0, 0], [1, btnR * 0.85]]) {
+    const x = side * btnR * 2.55, y = btnBase + lift, z = zs(x, y);
+    const collarH = width * 0.006;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(btnR * 1.18, btnR * 1.12, collarH, 24), collarMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.set(x, y, z - collarH * 0.62);
+    collar.renderOrder = 4;
+    collar.name = 'egg-collar';
+    g.add(collar);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(btnR, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), domeMat);
+    dome.rotation.x = Math.PI / 2;
+    const proud = width * 0.012;
+    dome.position.set(x, y, z + proud - btnR);
+    dome.renderOrder = 5;
+    dome.name = 'egg-dome';
+    g.add(dome);
+    buttons.push({ x, y, z, top: z + proud });
+  }
+
+  const eyeR = 0.016, eyeTube = 0.005;
+  const eye = new THREE.Mesh(new THREE.TorusGeometry(eyeR, eyeTube, 12, 28), shellMat);
+  eye.rotation.x = Math.PI / 2;                     // hole along Y, so the bead loop drops through it
   eye.renderOrder = 1;
   g.add(eye);
-  const tab = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.05, 0.016), shellMat);
-  tab.position.y = (top - LINK.r) / 2;
+  const tab = new THREE.Mesh(new THREE.BoxGeometry(eyeR * 1.15, 0.046, 0.012), shellMat);
+  tab.position.y = (top - eyeTube) / 2;
   tab.renderOrder = 1;
   g.add(tab);
+
+  g.userData.layout = {
+    eggW: +width.toFixed(4), eggH: +H.toFixed(4),
+    depthOverWidth: zScale,
+    widthOverHeight: +(width / H).toFixed(3),
+    bezelW: +bezelW.toFixed(4),
+    bezelProud: +((frontZ - zCenter) / width).toFixed(4),
+    glassRecess: +((frontZ - glassFront) / width).toFixed(4),
+    glassBelowShell: +((zCenter - glassFront) / width).toFixed(4),
+    screenY: +screenY.toFixed(4), zCenter: +zCenter.toFixed(4),
+    frontZ: +frontZ.toFixed(4), glassFront: +glassFront.toFixed(4), buttons
+  };
+  g.userData.zs = zs;
   return g;
 }
 
@@ -888,11 +1112,8 @@ const CHARMS = [
     collider: (RA) => RA.ColliderDesc.cuboid(sketchbook.half.x, sketchbook.half.y, sketchbook.half.z)
       .setTranslation(0, -sketchbook.anchorY, 0) },
 
-  { name: 'barrel', links: 5, chainStyle: 'ball', angle: 0, z: 0.17, anchorY: 0.235,
-    jointY: 0,                                  // chain ends at the eyelet hole, not the egg center
-    density: 2.7,                               // same mass range as the old brass barrel; under 10× a bead
-    build() { return buildEgg(); },
-    collider: (RA) => RA.ColliderDesc.capsule(0.055, 0.155).setTranslation(0, -0.262, 0) },
+  { name: 'barrel', chainStyle: 'beadloop', angle: 0, z: 0.12, anchorY: 0, jointY: 0,
+    build() { return buildEgg(); } },
 
   { name: 'capsule', links: 2, angle: 18, z: 0.0, anchorY: 0.26,
     build() {
@@ -927,10 +1148,12 @@ world.timestep = STEP / CFG.substeps;
 try { world.integrationParameters.numSolverIterations = CFG.solverIters; } catch (e) {}
 
 // collision groups: (membership << 16) | filter
-const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008);  // charms hit charms, the bow, earbuds, cursor
-const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004);   // bow hits other charms + cursor, not its own cords or buds
-const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004);   // earbuds, remote, cords: other charms + cursor, not each other or the bow
-const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008);
+const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020);  // charms hit charms, the bow, earbuds, cursor, the egg and its bead loop
+const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020);   // bow hits other charms + cursor, not its own cords or buds
+const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020);   // earbuds, remote, cords: other charms + cursor, not each other or the bow
+const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020);
+const G_EGG    = (0x0020 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008);    // egg hits other charms, not its own beads
+const G_EGGCHAIN = (0x0010 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008);  // beads and split ring: other charms, not each other or the egg
 const G_NONE   = 0x00000000;                           // ring + chain links: mass only, no contacts
 
 const parts = [];                        // every body we bake: {name, body, obj}
@@ -982,10 +1205,155 @@ const stemGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35,
 const claspGeo = new THREE.CapsuleGeometry(0.014, 0.05, 8, 16); // ball-chain connector, near the charm
 
 const _q = new THREE.Quaternion(), _off = new THREE.Vector3();
+const eggLinks = [];
+let eggLoopMeta = null;
+const _eDir = new THREE.Vector3(), _eUp = new THREE.Vector3(0, 1, 0);
+function updateEggLinks() {
+  for (const link of eggLinks) {
+    const a = link.a.translation(), b = link.b.translation();
+    _eDir.set(b.x - a.x, b.y - a.y, b.z - a.z);
+    const dist = _eDir.length();
+    link.mesh.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+    if (dist > 1e-5) {
+      link.mesh.quaternion.setFromUnitVectors(_eUp, _eDir.multiplyScalar(1 / dist));
+      link.mesh.scale.y = Math.max(dist - 2 * link.r, 0.0005) / link.base;
+    }
+  }
+}
+function spawnEggLoop(c, att) {
+  const m = eggMetrics();
+  const beadR = 0.012 * m.width;
+  const nBeads = 26;
+  const halfN = nBeads / 2;
+  const D = 0.45 * m.H;                                  // eyelet to split ring, matching the reference loop
+  const sep = beadR * 3.4;                               // the two strands stay visibly apart
+  const wireR = 0.012 * m.width;
+  const outerR = 0.11 * m.width;                          // 0.22 × width is the outside diameter
+  const centerR = outerR - wireR;
+  const innerTop = centerR - wireR;
+  const thread = innerTop - RING_TUBE;
+  const run = thread + D;
+  const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
+  _q.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi)));
+  const qd = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
+  const down = new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi));
+  const side = new THREE.Vector3().crossVectors(down, new THREE.Vector3(0, 0, 1)).normalize();
+
+  const attach = new THREE.Vector3(att.x, ringCY + att.y, 0);
+  _off.set(0, thread, 0).applyQuaternion(_q);
+  const splitPos = attach.clone().sub(_off);
+  const eyeletPos = splitPos.clone().addScaledVector(down, D);
+
+  class SplitHelix extends THREE.Curve {
+    getPoint(t) {
+      const a = t * Math.PI * 4;                          // two flat turns, a split ring
+      return new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, (t - 0.5) * wireR * 2.2);
+    }
+  }
+  const ringGeo = new THREE.TubeGeometry(new SplitHelix(), 96, wireR, 8, false);
+  ringGeo.rotateY(Math.PI / 2);                          // hole along X, so the main ring threads it
+  const ringBodyL = dyn(splitPos.x, splitPos.y, splitPos.z, CFG.linkDamp);
+  ringBodyL.setRotation(qd, true);
+  const ringBallR = centerR * 0.9;
+  const beadVol = (4 / 3) * Math.PI * beadR ** 3;
+  const beadMass = 8000 * beadVol;                       // dense enough that the tiny bodies stay stable
+  const ringVol = (4 / 3) * Math.PI * ringBallR ** 3;
+  world.createCollider(
+    RAPIER.ColliderDesc.ball(ringBallR).setDensity((6 * beadMass) / ringVol).setFriction(0.4)
+      .setCollisionGroups(G_EGGCHAIN).setRestitution(0), ringBodyL);
+  joint(ringBody, att, ringBodyL, { x: 0, y: thread, z: 0 });
+  addPart('barrel_ring', ringBodyL, new THREE.Mesh(ringGeo, M.chrome));
+
+  const spots = [];
+  for (let i = 0; i < nBeads; i++) {
+    const u = i <= halfN ? i / halfN : (nBeads - i) / halfN;
+    const sgn = i <= halfN ? 1 : -1;
+    const p = splitPos.clone().lerp(eyeletPos, u);
+    // Ends pass through the ring and the eyelet; the strands bow apart between them.
+    if (i !== 0 && i !== halfN) p.addScaledVector(side, sgn * sep * Math.sin(Math.PI * u));
+    spots.push(p);
+  }
+  let pitchSum = 0;
+  for (let i = 0; i < nBeads; i++) {
+    const a = spots[i], b = spots[(i + 1) % nBeads];
+    pitchSum += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+  }
+  const pitch = pitchSum / nBeads;
+  const beadGeoF = new THREE.SphereGeometry(beadR, 16, 12);
+  const bodies = [];
+  for (let i = 0; i < nBeads; i++) {
+    const p = spots[i];
+    const b = dyn(p.x, p.y, p.z, CFG.linkDamp);
+    b.setAngularDamping(10);                           // spacers hold the strands apart if the beads don't spin
+    world.createCollider(
+      RAPIER.ColliderDesc.ball(beadR).setDensity(8000).setFriction(0.2)
+        .setCollisionGroups(G_EGGCHAIN).setRestitution(0), b);
+    addPart(`barrel_b${i}`, b, new THREE.Mesh(beadGeoF, M.chrome));
+    bodies.push(b);
+  }
+  const linkPair = (i, j) => {
+    const a = spots[i], b = spots[j];
+    const mid = { x: (b.x - a.x) / 2, y: (b.y - a.y) / 2, z: (b.z - a.z) / 2 };
+    joint(bodies[i], mid, bodies[j], { x: -mid.x, y: -mid.y, z: -mid.z });
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(beadR * 0.34, beadR * 0.34, 1, 8), M.chrome);
+    mesh.scale.y = 0.001;
+    scene.add(mesh);
+    eggLinks.push({ a: bodies[i], b: bodies[j], mesh, r: beadR, base: 1 });
+  };
+  for (let i = 0; i < nBeads; i++) linkPair(i, (i + 1) % nBeads);
+  for (const i of [3, 6, 9]) {                               // a light bar keeps the strand spacing; bead spin cannot collapse it
+    const j = nBeads - i;
+    const a = spots[i], b = spots[j];
+    const delta = b.clone().sub(a);
+    const len = delta.length();
+    const midP = a.clone().add(b).multiplyScalar(0.5);
+    const bar = dyn(midP.x, midP.y, midP.z, CFG.linkDamp);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.clone().normalize());
+    bar.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    const radius = beadR * 0.45;
+    const halfH = Math.max(len / 2 - radius, radius);
+    const vol = (4 / 3) * Math.PI * radius ** 3 + Math.PI * radius * radius * halfH * 2;
+    world.createCollider(
+      RAPIER.ColliderDesc.capsule(halfH, radius).setDensity(beadMass / vol).setFriction(0.2)
+        .setCollisionGroups(0).setRestitution(0), bar);
+    joint(bar, { x: 0, y: -len / 2, z: 0 }, bodies[i], { x: 0, y: 0, z: 0 });
+    joint(bar, { x: 0, y: len / 2, z: 0 }, bodies[j], { x: 0, y: 0, z: 0 });
+  }
+  joint(ringBodyL, { x: 0, y: 0, z: 0 }, bodies[0], { x: 0, y: 0, z: 0 });   // top bead sits in the split ring
+  const eggBody = dyn(eyeletPos.x, eyeletPos.y, eyeletPos.z, CFG.charmDamp);
+  const hullPts = [];
+  for (let j = 0; j < m.pts.length; j += 4) {
+    const a = m.pts[j].x, y = m.pts[j].y;
+    if (a < 0.004) { hullPts.push(0, y, 0); continue; }
+    for (let k = 0; k < 8; k++) {
+      const t = (k / 8) * Math.PI * 2;
+      hullPts.push(eggShapePow(Math.cos(t), m.e) * a, y, eggShapePow(Math.sin(t), m.e) * a * m.zScale);
+    }
+  }
+  const hull = new Float32Array(hullPts);
+  const probe = world.createCollider(RAPIER.ColliderDesc.convexHull(hull).setDensity(1).setFriction(0.4).setCollisionGroups(G_EGG).setRestitution(0), eggBody);
+  const volume = eggBody.mass();
+  world.removeCollider(probe, true);
+  const eggDensity = (8 * beadMass) / volume;             // egg stays under 10× a bead
+  world.createCollider(RAPIER.ColliderDesc.convexHull(hull).setDensity(eggDensity).setFriction(0.4).setCollisionGroups(G_EGG).setRestitution(0), eggBody);
+  joint(bodies[halfN], { x: 0, y: 0, z: 0 }, eggBody, { x: 0, y: 0, z: 0 }); // bottom bead sits in the eyelet
+  addPart(c.name, eggBody, c.build(), c.z);
+  eggLoopMeta = {
+    beads: nBeads,
+    beadR: +beadR.toFixed(5),
+    pitchOverR: +(pitch / beadR).toFixed(2),
+    loopLen: +D.toFixed(4),
+    eggH: m.H,
+    ratio: +(D / m.H).toFixed(3),
+    beadMass: +beadMass.toFixed(5),
+    eggDensity: +eggDensity.toFixed(3)
+  };
+}
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
   if (c.name === 'bar') { earbuds.spawn({ ringBody, att, zLane: c.z }); continue; }
+  if (c.chainStyle === 'beadloop') { spawnEggLoop(c, att); continue; }
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
   const linkLen = c.link ? c.link.len : CFG.linkLen;
   const half = linkLen / 2;
@@ -1260,11 +1628,12 @@ renderer.setAnimationLoop(now => {
   }
   sketchbook.update(dt);
   earbuds.updateCords();
+  updateEggLinks();
   renderer.render(scene, camera);
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, sketchbook, earbuds, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, sketchbook, earbuds, get eggLoop() { return eggLoopMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
