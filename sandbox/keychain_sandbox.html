@@ -1296,6 +1296,198 @@ const earbuds = buildEarbuds();
  *    collider = simple physics shape (physics never uses the pretty mesh)
  *    links    = chain length for this branch
  * ------------------------------------------------------------------ */
+/* House-shaped key: open window, cat peeking in, eyelet on the top-right.
+   The group origin is the eyelet hole, which is where the last link attaches.
+   Overall length is scaled to the previous key (0.594). */
+const KEY_LENGTH = 0.594;
+const KEY_OLD_VOL = 0.2 * 0.54 * 0.04;
+let _keyBuilt = null;
+function makeKey() { if (!_keyBuilt) _keyBuilt = buildKey(); return _keyBuilt; }
+function keyExtrude(shape, depth, bevel) {
+  const g = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel,
+    bevelSegments: 3, curveSegments: 16
+  });
+  g.translate(0, 0, -depth / 2);
+  return g;
+}
+function rrectHole(cx, cy, w, h, rad) {
+  const p = new THREE.Path();
+  const x = cx - w / 2, y = cy - h / 2;
+  p.moveTo(x + rad, y);
+  p.absarc(x + rad, y + rad, rad, -Math.PI / 2, Math.PI, true);
+  p.absarc(x + rad, y + h - rad, rad, Math.PI, Math.PI / 2, true);
+  p.absarc(x + w - rad, y + h - rad, rad, Math.PI / 2, 0, true);
+  p.absarc(x + w - rad, y + rad, rad, 0, -Math.PI / 2, true);
+  p.closePath();
+  return p;
+}
+function buildKey() {
+  const tubeR = 0.011;
+  let scale = 0.42;
+  const assemble = (sc) => {
+    const W = 1, r = 0.08 * W, frame = 0.12 * W, headH = 0.50 * W;
+    const winW = W - 2 * frame, winH = 0.45 * headH;
+    const topBar = frame, botBar = headH - topBar - winH;
+    const shoulderY = headH - 0.18 * W, topHalf = 0.26 * W;
+    const Ro = 0.09 * W, loopCx = topHalf, loopCy = headH;
+    const Ri = (tubeR * 1.15) / sc;
+    const shaftW = 0.22 * W, shaftLen = 1.6 * headH;
+    const xL = -shaftW / 2, xR = shaftW / 2, fillet = 0.045 * W;
+    const shape = new THREE.Shape();
+    shape.moveTo(xL, -shaftLen + 0.012);
+    shape.lineTo(-0.01, -shaftLen);
+    shape.lineTo(xR, -shaftLen + 0.07);
+    const notches = [[-0.70, -0.62], [-0.56, -0.48], [-0.42, -0.34]];
+    const nDepth = 0.045, nRad = 0.012;
+    let yCursor = -shaftLen + 0.07;
+    for (const [yBot, yTop] of notches) {
+      shape.lineTo(xR, yBot - nRad);
+      shape.quadraticCurveTo(xR, yBot, xR - nRad, yBot);
+      shape.lineTo(xR - nDepth + nRad, yBot);
+      shape.quadraticCurveTo(xR - nDepth, yBot, xR - nDepth, yBot + nRad);
+      shape.lineTo(xR - nDepth, yTop - nRad);
+      shape.quadraticCurveTo(xR - nDepth, yTop, xR - nDepth + nRad, yTop);
+      shape.lineTo(xR - nRad, yTop);
+      shape.quadraticCurveTo(xR, yTop, xR, yTop + nRad);
+      yCursor = yTop + nRad;
+    }
+    shape.lineTo(xR, -fillet);
+    shape.quadraticCurveTo(xR, 0, xR + fillet, 0);
+    shape.lineTo(W / 2 - r, 0);
+    shape.absarc(W / 2 - r, r, r, -Math.PI / 2, 0, false);
+    shape.lineTo(W / 2, shoulderY);
+    shape.quadraticCurveTo(W / 2, (shoulderY + headH) / 2, loopCx + Ro, loopCy);
+    shape.absarc(loopCx, loopCy, Ro, 0, Math.PI, false);
+    shape.lineTo(-topHalf, headH);
+    shape.quadraticCurveTo(-W / 2, headH - 0.02, -W / 2, shoulderY);
+    shape.lineTo(-W / 2, r);
+    shape.absarc(-W / 2 + r, r, r, Math.PI, Math.PI * 1.5, false);
+    shape.lineTo(xL - fillet, 0);
+    shape.quadraticCurveTo(xL, 0, xL, -fillet);
+    shape.lineTo(xL, -shaftLen + 0.012);
+    shape.closePath();
+    const winCy = botBar + winH / 2;
+    shape.holes.push(rrectHole(0, winCy, winW, winH, 0.08 * winW));
+    const loopHole = new THREE.Path();
+    loopHole.absarc(loopCx, loopCy, Ri, 0, Math.PI * 2, true);
+    shape.holes.push(loopHole);
+
+    const depth = 0.06 * W, bevel = 0.012 * W;
+    const keyMat = M.steel.clone();
+    keyMat.color.set(0xd4cfc6);
+    keyMat.roughness = 0.22;
+    keyMat.metalness = 1;
+    const body = new THREE.Mesh(keyExtrude(shape, depth, bevel), keyMat);
+    body.name = 'key-body';
+
+    const catR = 0.38 * winW / 2;
+    const catCy = botBar + catR * 0.55;
+    const cat = new THREE.Shape();
+    cat.moveTo(0, catCy - catR * 0.2);
+    cat.quadraticCurveTo(catR * 0.95, catCy - catR * 0.15, catR * 0.9, catCy - catR * 0.55);
+    cat.quadraticCurveTo(catR * 1.2, catCy - catR * 0.95, catR * 0.5, catCy - catR * 0.62);
+    cat.quadraticCurveTo(catR * 1.05, catCy + catR * 0.05, catR * 0.72, catCy + catR * 0.42);
+    cat.lineTo(catR * 0.42, catCy + catR * 1.12);
+    cat.lineTo(catR * 0.08, catCy + catR * 0.68);
+    cat.quadraticCurveTo(0, catCy + catR * 0.88, -catR * 0.08, catCy + catR * 0.68);
+    cat.lineTo(-catR * 0.42, catCy + catR * 1.12);
+    cat.lineTo(-catR * 0.72, catCy + catR * 0.42);
+    cat.quadraticCurveTo(-catR * 1.05, catCy + catR * 0.05, -catR * 0.5, catCy - catR * 0.62);
+    cat.quadraticCurveTo(-catR * 1.2, catCy - catR * 0.95, -catR * 0.9, catCy - catR * 0.55);
+    cat.quadraticCurveTo(-catR * 0.95, catCy - catR * 0.15, 0, catCy - catR * 0.2);
+    cat.closePath();
+    const catMat = new THREE.MeshStandardMaterial({ color: 0xf6f1e8, roughness: 0.4, metalness: 0 });
+    const lineMat = new THREE.MeshStandardMaterial({ color: 0x1a2744, roughness: 0.55, metalness: 0 });
+    const catDepth = 0.04 * W, catBevel = 0.004 * W;
+    const catMesh = new THREE.Mesh(keyExtrude(cat, catDepth, catBevel), catMat);
+    catMesh.name = 'key-cat';
+    catMesh.position.z = 0.01 / sc;
+    const outline = cat.clone();
+    const catGeo = keyExtrude(outline, catDepth * 0.5, catBevel);
+    catGeo.translate(0, -catCy, 0);
+    catGeo.scale(1.07, 1.07, 1);
+    catGeo.translate(0, catCy, 0);
+    const lineMesh = new THREE.Mesh(catGeo, lineMat);
+    lineMesh.name = 'key-outline';
+    lineMesh.position.z = (0.01 - 0.006) / sc;
+    const faceZ = (0.01 + catDepth * sc / 2 + 0.003) / sc;
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1b2a4a, roughness: 0.45 });
+    const noseMat = new THREE.MeshStandardMaterial({ color: 0xf0a8b0, roughness: 0.5 });
+    const eyes = [];
+    for (const sx of [-1, 1]) {
+      const e = new THREE.Mesh(new THREE.SphereGeometry(catR * 0.13, 12, 10), eyeMat);
+      e.scale.set(0.78, 1.15, 0.45);
+      e.position.set(sx * catR * 0.34, catCy + catR * 0.08, faceZ);
+      e.name = 'key-eye';
+      eyes.push(e);
+    }
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(catR * 0.09, catR * 0.11, 3), noseMat);
+    nose.rotation.z = Math.PI;
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, catCy - catR * 0.18, faceZ);
+    nose.name = 'key-nose';
+    const mouthPts = [
+      [-0.16, 0.02], [-0.08, -0.05], [0, 0.015], [0.08, -0.05], [0.16, 0.02]
+    ].map(([x, y]) => new THREE.Vector3(x * catR, catCy - catR * 0.34 + y * catR, faceZ));
+    const mouth = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(mouthPts), 16, catR * 0.025, 5, false), eyeMat);
+    mouth.name = 'key-mouth';
+    const whiskers = [];
+    for (const side of [-1, 1]) {
+      for (const [dy, ang] of [[0.02, 0.35], [-0.02, 0.05], [-0.07, -0.28]]) {
+        const w = new THREE.Mesh(new THREE.BoxGeometry(catR * 0.55, catR * 0.03, catR * 0.02), eyeMat);
+        w.position.set(side * catR * 0.85, catCy - catR * 0.12 + dy * catR, faceZ);
+        w.rotation.z = side * ang;
+        w.name = 'key-whisker';
+        whiskers.push(w);
+      }
+    }
+    const inner = new THREE.Group();
+    inner.add(body, lineMesh, catMesh, nose, mouth, ...eyes, ...whiskers);
+    inner.scale.setScalar(sc);
+    inner.position.set(-loopCx * sc, -loopCy * sc, 0);
+    const root = new THREE.Group();
+    root.add(inner);
+    const bars = [
+      { w: frame, h: winH, cx: -W / 2 + frame / 2, cy: winCy },
+      { w: frame, h: winH, cx: W / 2 - frame / 2, cy: winCy },
+      { w: W, h: topBar, cx: 0, cy: headH - topBar / 2 },
+      { w: winW, h: botBar, cx: 0, cy: botBar / 2 },
+      { w: shaftW, h: shaftLen, cx: 0, cy: -shaftLen / 2 }
+    ];
+    return { root, bars, sc, loopCx, loopCy, W, winW, catW: catR * 2.1, headH, shaftW, shaftLen, frame, winH, topBar, botBar };
+  };
+  let built = assemble(scale);
+  built.root.updateWorldMatrix(true, true);
+  let box = new THREE.Box3().setFromObject(built.root);
+  const fix = KEY_LENGTH / (box.max.y - box.min.y);
+  if (Math.abs(fix - 1) > 0.015) {
+    built.root.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    scale *= fix;
+    built = assemble(scale);
+    built.root.updateWorldMatrix(true, true);
+    box = new THREE.Box3().setFromObject(built.root);
+  }
+  const size = box.getSize(new THREE.Vector3());
+  const area = built.bars.reduce((s, b) => s + b.w * b.h, 0) * built.sc * built.sc;
+  const depth = KEY_OLD_VOL / area;
+  const hz = depth / 2;
+  const colliders = (RA) => built.bars.map(b => RA.ColliderDesc.cuboid(b.w * built.sc / 2, b.h * built.sc / 2, hz)
+    .setTranslation((b.cx - built.loopCx) * built.sc, (b.cy - built.loopCy) * built.sc, 0));
+  built.root.userData.layout = {
+    headW: +(built.W * built.sc).toFixed(4),
+    length: +size.y.toFixed(4),
+    width: +size.x.toFixed(4),
+    depth: +size.z.toFixed(4),
+    catOverWin: +(built.catW / built.winW).toFixed(3),
+    colliderDepth: +depth.toFixed(4),
+    bars: built.bars.map(b => ({
+      w: +(b.w * built.sc).toFixed(4), h: +(b.h * built.sc).toFixed(4), d: +depth.toFixed(4)
+    }))
+  };
+  return { group: built.root, colliders };
+}
+
 const CHARMS = [
   { name: 'tag', links: 3, angle: -18, z: -0.17,
     link: { a: 0.040, r: 0.006, s: 1, len: 0.060 }, // round jump rings, smaller than the oval chains
@@ -1318,18 +1510,9 @@ const CHARMS = [
     },
     collider: (RA) => RA.ColliderDesc.capsule(0.15, 0.09) },
 
-  { name: 'key', links: 6, angle: 36, z: -0.10, anchorY: 0.07,
-    build() {
-      const g = new THREE.Group();
-      const head = new THREE.Shape(); head.absarc(0, 0, 0.13, 0, Math.PI * 2, false); hole(head, 0, 0.07, 0.025);
-      g.add(new THREE.Mesh(extrude(head, 0.03, 0.008), M.steel));
-      const b = new THREE.Shape();
-      [[-.035,-.05],[-.035,-.45],[.035,-.45],[.035,-.40],[.075,-.37],[.075,-.31],[.035,-.28],
-       [.035,-.24],[.075,-.21],[.075,-.15],[.035,-.12],[.035,-.05]].forEach(([x, y], i) => i ? b.lineTo(x, y) : b.moveTo(x, y));
-      g.add(new THREE.Mesh(extrude(b, 0.03, 0.006), M.steel));
-      return g;
-    },
-    collider: (RA) => RA.ColliderDesc.cuboid(0.1, 0.27, 0.02).setTranslation(0, -0.17, 0) },
+  { name: 'key', links: 6, angle: 36, z: -0.32, anchorY: 0, jointY: 0,
+    build() { return makeKey().group; },
+    collider(RA) { return makeKey().colliders(RA); } },
 
   { name: 'bar', links: 0, angle: -36, z: 0.035, anchorY: 0.28 }
 ];
@@ -1698,6 +1881,15 @@ function keepEggFacing() {
   const k = CFG.ringFacing * STEP;
   p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
 }
+// Key: same soft pull, so the cat stays toward the camera. In-plane swing stays free.
+function keepKeyFacing() {
+  const p = parts.find(q => q.name === 'key');
+  if (!p) return;
+  const q = p.body.rotation(), w = p.body.angvel();
+  _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
+  const k = CFG.ringFacing * STEP;
+  p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
+}
 // Earbuds knot: damp tilt and yaw, and hard-limit both to ±8°. In-plane swing (z) stays free.
 function keepBarFacing() {
   const p = parts.find(q => q.name === 'bar');
@@ -1745,6 +1937,7 @@ function stepSim() {
   }
   keepRingFacing();
   keepEggFacing();
+  keepKeyFacing();
   for (let s = 0; s < CFG.substeps; s++) {
     clampVelocities(); keepBarFacing(); keepLoopEdgeOn(); world.step(); keepBarFacing();
   }
