@@ -69,6 +69,11 @@ const earModelW = earbudRaw.max.x - earbudRaw.min.x;
 const remoteBottomY = remoteRaw.min.y;   // cord leaves the bottom of the remote, ≈ -2.3
 const remoteTopY = remoteRaw.max.y;       // cord enters the top of the remote
 
+/* Which vertical slice of the 16:9 screen video fills the square LCD.
+   0–1 across the frame. The fan sits near 0.27 and the girl near 0.75;
+   0.5 clips both, 0.52 keeps a little more of the girl. */
+const SCREEN_FOCUS_X = 0.52;
+
 /* ------------------------------------------------------------------ *
  * 1. CONFIG. Everything you tune lives here.
  *    Units are meters. A 0.55 m pendulum swings with T ~ 1.5 s,
@@ -575,6 +580,81 @@ function buildEgg() {
   glass.renderOrder = 4;
   glass.name = 'egg-glass';
   g.add(glass);
+
+  // Diagonal glare sits 0.001 in front of the glass, over the video. Transparent,
+  // so the white LCD shows through; the inner-shadow highlight above stays as it was.
+  const glareC = document.createElement('canvas');
+  glareC.width = glareC.height = 128;
+  const gctx = glareC.getContext('2d');
+  const glareGrad = gctx.createLinearGradient(0, 0, 128, 128);
+  glareGrad.addColorStop(0, 'rgba(70,100,120,0.55)');
+  glareGrad.addColorStop(0.42, 'rgba(255,255,255,0.05)');
+  glareGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  gctx.fillStyle = glareGrad;
+  gctx.fillRect(0, 0, 128, 128);
+  const glareTex = new THREE.CanvasTexture(glareC);
+  glareTex.colorSpace = THREE.SRGBColorSpace;
+  const glare = new THREE.Mesh(new THREE.PlaneGeometry(glassW, glassW, 12, 12),
+    new THREE.MeshBasicMaterial({ map: glareTex, transparent: true, depthWrite: false, toneMapped: false }));
+  seatOnShell(glare.geometry, screenY, shellZ => shellZ + proud - 0.03 * width + 0.001, 0);
+  glare.position.set(0, screenY, 0);
+  glare.renderOrder = 4;
+  glare.name = 'egg-glass-glare';
+  glare.visible = false;
+  g.add(glare);
+
+  const video = document.createElement('video');
+  video.loop = true; video.muted = true; video.playsInline = true; video.crossOrigin = 'anonymous';
+  const screenTex = new THREE.VideoTexture(video);
+  screenTex.colorSpace = THREE.SRGBColorSpace;
+  screenTex.minFilter = THREE.LinearFilter;
+  screenTex.magFilter = THREE.LinearFilter;
+  screenTex.generateMipmaps = false;
+  screenTex.wrapS = screenTex.wrapT = THREE.ClampToEdgeWrapping;
+  screenTex.repeat.set(0.5625, 1);
+  screenTex.offset.set(SCREEN_FOCUS_X - 0.28125, 0);
+  let screenOn = false;
+  const showScreen = () => {
+    screenOn = true;
+    glassMat.map = screenTex;
+    glassMat.emissiveMap = screenTex;
+    glassMat.color.set(0xe8f1fb);
+    glassMat.emissive.set(0xffffff);
+    glassMat.emissiveIntensity = 0.35;
+    glassMat.toneMapped = false;
+    glassMat.needsUpdate = true;
+    glare.visible = true;
+  };
+  const arm = () => {
+    if (video.error && video.readyState < 2) return;
+    if (video.readyState >= 2) showScreen();
+    else requestAnimationFrame(arm);
+  };
+  video.addEventListener('loadeddata', showScreen);
+  video.addEventListener('canplay', showScreen);
+  video.addEventListener('error', () => {
+    if (screenOn || video.readyState >= 2) return;
+    glassMat.map = shadeTex;
+    glassMat.emissiveMap = null;
+    glassMat.color.set(0xcfe9f7);
+    glassMat.emissive.set(0xc5e4f4);
+    glassMat.emissiveIntensity = 0.18;
+    glassMat.toneMapped = true;
+    glassMat.needsUpdate = true;
+    glare.visible = false;
+  });
+  video.src = 'assets/tama_screen.mp4';
+  video.play().catch(() => {});
+  const startScreen = () => video.play().catch(() => {});
+  addEventListener('pointerdown', startScreen, { once: true });
+  addEventListener('keydown', startScreen, { once: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) video.pause();
+    else video.play().catch(() => {});
+  });
+  arm();
+  glass.userData.video = video;
+  glass.userData.blankMap = shadeTex;
 
   const hiC = document.createElement('canvas');
   hiC.width = hiC.height = 128;
