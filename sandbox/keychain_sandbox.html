@@ -69,10 +69,9 @@ const earModelW = earbudRaw.max.x - earbudRaw.min.x;
 const remoteBottomY = remoteRaw.min.y;   // cord leaves the bottom of the remote, ≈ -2.3
 const remoteTopY = remoteRaw.max.y;       // cord enters the top of the remote
 
-/* Which vertical slice of the 16:9 screen video fills the square LCD.
-   0–1 across the frame. The fan sits near 0.27 and the girl near 0.75;
-   0.5 clips both, 0.52 keeps a little more of the girl. */
-const SCREEN_FOCUS_X = 0.52;
+const SCREEN_COLOR = 0xf2f6fb;  // nearly white; only a tiny dim on the video
+const SCREEN_EMISSIVE = 0.30;   // LCD glow
+const SCREEN_GAMMA = 1.15;      // pow on the video: softens whites, leaves the dark blues dark
 
 /* ------------------------------------------------------------------ *
  * 1. CONFIG. Everything you tune lives here.
@@ -170,6 +169,7 @@ const lug = (y, mat = M.steel) => {      // tiny eyelet the chain threads throug
 };
 
 const EGG_SCALE = 1.15; // egg body only; the bead loop and split ring stay the size they are
+const EGG_BEADS = 56;   // even count. 26 beads was the short loop; spacing stays the same, so the drop grows with the count
 
 /* Egg proportions from the reference: width/height 0.80, depth 0.72×width,
    widest about 37% up from the bottom. Cross-section is a superellipse so the
@@ -571,9 +571,21 @@ function buildEgg() {
   const shadeTex = new THREE.CanvasTexture(shadeC);
   shadeTex.colorSpace = THREE.SRGBColorSpace;
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xcfe9f7, emissive: 0xc5e4f4, emissiveIntensity: 0.18,
-    map: shadeTex, roughness: 0.28, metalness: 0
+    color: SCREEN_COLOR, emissive: 0xffffff, emissiveIntensity: SCREEN_EMISSIVE,
+    map: shadeTex, roughness: 0.28, metalness: 0, toneMapped: false,
+    transparent: true, opacity: 1, depthTest: true, depthWrite: true
   });
+  // Draws in the transparent pass, after the shell (renderOrder 1), so the plastic
+  // does not tint the picture. Opacity 1 keeps it opaque.
+  glassMat.onBeforeCompile = (shader) => {
+    const g = SCREEN_GAMMA.toFixed(3);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>',
+        `#include <map_fragment>\n\tdiffuseColor.rgb = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(${g}));`)
+      .replace('#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>\n\ttotalEmissiveRadiance = pow(max(totalEmissiveRadiance, vec3(0.0)), vec3(${g}));`);
+  };
+  glassMat.customProgramCacheKey = () => `egg-screen-${SCREEN_GAMMA}`;
   const glass = new THREE.Mesh(new RoundedBoxGeometry(glassW, glassW, 0.0035, 4, holeR * 0.85), glassMat);
   seatOnShell(glass.geometry, screenY, shellZ => shellZ + proud - 0.03 * width, 0.0035);
   glass.position.set(0, screenY, 0);
@@ -581,24 +593,23 @@ function buildEgg() {
   glass.name = 'egg-glass';
   g.add(glass);
 
-  // Diagonal glare sits 0.001 in front of the glass, over the video. Transparent,
-  // so the white LCD shows through; the inner-shadow highlight above stays as it was.
+  // Thin top-left highlight, 40% of the old peak alpha, gone before the middle of the screen.
   const glareC = document.createElement('canvas');
   glareC.width = glareC.height = 128;
   const gctx = glareC.getContext('2d');
-  const glareGrad = gctx.createLinearGradient(0, 0, 128, 128);
-  glareGrad.addColorStop(0, 'rgba(70,100,120,0.55)');
-  glareGrad.addColorStop(0.42, 'rgba(255,255,255,0.05)');
-  glareGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  const glareGrad = gctx.createLinearGradient(0, 0, 64, 64);
+  glareGrad.addColorStop(0, 'rgba(255,255,255,0.22)');
+  glareGrad.addColorStop(0.45, 'rgba(255,255,255,0.06)');
+  glareGrad.addColorStop(0.7, 'rgba(255,255,255,0)');
   gctx.fillStyle = glareGrad;
   gctx.fillRect(0, 0, 128, 128);
   const glareTex = new THREE.CanvasTexture(glareC);
   glareTex.colorSpace = THREE.SRGBColorSpace;
   const glare = new THREE.Mesh(new THREE.PlaneGeometry(glassW, glassW, 12, 12),
-    new THREE.MeshBasicMaterial({ map: glareTex, transparent: true, depthWrite: false, toneMapped: false }));
+    new THREE.MeshBasicMaterial({ map: glareTex, transparent: true, depthWrite: false, depthTest: true, toneMapped: false }));
   seatOnShell(glare.geometry, screenY, shellZ => shellZ + proud - 0.03 * width + 0.001, 0);
   glare.position.set(0, screenY, 0);
-  glare.renderOrder = 4;
+  glare.renderOrder = 5;
   glare.name = 'egg-glass-glare';
   glare.visible = false;
   g.add(glare);
@@ -607,20 +618,21 @@ function buildEgg() {
   video.loop = true; video.muted = true; video.playsInline = true; video.crossOrigin = 'anonymous';
   const screenTex = new THREE.VideoTexture(video);
   screenTex.colorSpace = THREE.SRGBColorSpace;
-  screenTex.minFilter = THREE.LinearFilter;
+  screenTex.minFilter = THREE.LinearMipmapLinearFilter;
   screenTex.magFilter = THREE.LinearFilter;
-  screenTex.generateMipmaps = false;
+  screenTex.generateMipmaps = true;
+  screenTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   screenTex.wrapS = screenTex.wrapT = THREE.ClampToEdgeWrapping;
-  screenTex.repeat.set(0.5625, 1);
-  screenTex.offset.set(SCREEN_FOCUS_X - 0.28125, 0);
+  screenTex.repeat.set(1, 1);
+  screenTex.offset.set(0, 0);
   let screenOn = false;
   const showScreen = () => {
     screenOn = true;
     glassMat.map = screenTex;
     glassMat.emissiveMap = screenTex;
-    glassMat.color.set(0xe8f1fb);
+    glassMat.color.set(SCREEN_COLOR);
     glassMat.emissive.set(0xffffff);
-    glassMat.emissiveIntensity = 0.35;
+    glassMat.emissiveIntensity = SCREEN_EMISSIVE;
     glassMat.toneMapped = false;
     glassMat.needsUpdate = true;
     glare.visible = true;
@@ -643,7 +655,7 @@ function buildEgg() {
     glassMat.needsUpdate = true;
     glare.visible = false;
   });
-  video.src = 'assets/tama_screen.mp4';
+  video.src = 'assets/tama_screen_square.mp4';
   video.play().catch(() => {});
   const startScreen = () => video.play().catch(() => {});
   addEventListener('pointerdown', startScreen, { once: true });
@@ -661,12 +673,12 @@ function buildEgg() {
   const hctx = hiC.getContext('2d');
   hctx.clearRect(0, 0, 128, 128);
   const topHi = hctx.createLinearGradient(0, 0, 0, 128);
-  topHi.addColorStop(0, 'rgba(255,255,255,0.85)');
+  topHi.addColorStop(0, 'rgba(255,255,255,0.425)');
   topHi.addColorStop(0.22, 'rgba(255,255,255,0)');
   hctx.fillStyle = topHi;
   hctx.fillRect(0, 0, 128, 128);
   const leftHi = hctx.createLinearGradient(0, 0, 128, 0);
-  leftHi.addColorStop(0, 'rgba(255,255,255,0.55)');
+  leftHi.addColorStop(0, 'rgba(255,255,255,0.275)');
   leftHi.addColorStop(0.28, 'rgba(255,255,255,0)');
   hctx.fillStyle = leftHi;
   hctx.fillRect(0, 0, 128, 128);
@@ -689,7 +701,7 @@ function buildEgg() {
     new THREE.MeshBasicMaterial({ map: hiTex, transparent: true, depthWrite: false }));
   seatOnShell(highlight.geometry, screenY, shellZ => shellZ + proud + 0.0004, 0);
   highlight.position.set(0, screenY, 0);
-  highlight.renderOrder = 5;
+  highlight.renderOrder = 6;
   g.add(highlight);
 
   const collarMat = new THREE.MeshPhysicalMaterial({
@@ -1680,9 +1692,9 @@ function updateEggLinks() {
 function spawnEggLoop(c, att) {
   const m = eggMetrics();
   const beadR = 0.012 * m.width;
-  const nBeads = 26;
+  const nBeads = EGG_BEADS;
   const halfN = nBeads / 2;
-  const D = 0.45 * m.H;                                  // eyelet to split ring, matching the reference loop
+  const D = 0.45 * m.H * (nBeads / 26);                  // same bead spacing as the 26-bead loop; a longer chain hangs lower
   const sep = beadR * 3.4;                               // the two strands stay visibly apart
   const wireR = 0.012 * m.width;
   const outerR = 0.11 * m.width;                          // 0.22 × width is the outside diameter
@@ -1758,7 +1770,9 @@ function spawnEggLoop(c, att) {
     eggLinks.push({ a: bodies[i], b: bodies[j], mesh, r: beadR, base: 1 });
   };
   for (let i = 0; i < nBeads; i++) linkPair(i, (i + 1) % nBeads);
-  for (const i of [3, 6, 9]) {                               // a light bar keeps the strand spacing; bead spin cannot collapse it
+  const spacers = [];
+  for (let i = 3; i < halfN - 2; i += 3) spacers.push(i); // a light bar keeps the strand spacing; bead spin cannot collapse it
+  for (const i of spacers) {
     const j = nBeads - i;
     const a = spots[i], b = spots[j];
     const delta = b.clone().sub(a);
@@ -1800,8 +1814,8 @@ function spawnEggLoop(c, att) {
     beadR: +beadR.toFixed(5),
     pitchOverR: +(pitch / beadR).toFixed(2),
     loopLen: +D.toFixed(4),
-    eggH: m.H,
-    ratio: +(D / m.H).toFixed(3),
+    eggH: +(m.H * EGG_SCALE).toFixed(4),
+    ratio: +(D / (m.H * EGG_SCALE)).toFixed(3),
     beadMass: +beadMass.toFixed(5),
     eggDensity: +eggDensity.toFixed(3)
   };
@@ -1952,14 +1966,14 @@ function keepRingFacing() {
   const k = CFG.ringFacing * STEP;
   ringBody.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);   // pitch/yaw only; in-plane swing untouched
 }
-// Egg: same soft pull, so the screen stays toward the camera. In-plane sway stays free.
+// Egg: stronger than the ring, so the screen stays within about 10° of the camera. In-plane sway stays free.
 function keepEggFacing() {
   const p = parts.find(q => q.name === 'barrel');
   if (!p) return;
   const q = p.body.rotation(), w = p.body.angvel();
   _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
-  const k = CFG.ringFacing * STEP;
-  p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
+  const k = CFG.ringFacing * STEP * 12;
+  p.body.setAngvel({ x: w.x * 0.85 - _eu.x * k, y: w.y * 0.85 - _eu.y * k, z: w.z }, true);
 }
 // Key: same soft pull, so the cat stays toward the camera. In-plane swing stays free.
 function keepKeyFacing() {
