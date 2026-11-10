@@ -44,6 +44,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TTFLoader } from 'three/addons/loaders/TTFLoader.js';
+import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 await RAPIER.init();
@@ -110,6 +113,7 @@ const STEP = 1 / CFG.fps;
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace; // material colors such as #1A52D4 stay sRGB; no extra tint
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 document.body.prepend(renderer.domElement);
@@ -1580,6 +1584,120 @@ function buildKey() {
   return { group: built.root, colliders };
 }
 
+const NAME_TEXT = 'Elaine';
+const NAME_LOOP_R = 0.16;
+const NAME_LOOP_TUBE = 0.07;
+const CAPSULE_VOL = Math.PI * 0.09 * 0.09 * 0.30 + (4 / 3) * Math.PI * 0.09 ** 3;
+let nameFont = null;
+let _nameBuilt = null;
+async function loadNameFont() {
+  const urls = [
+    new URL('./assets/fonts/Pacifico-Regular.ttf', import.meta.url).href,
+    new URL('../assets/fonts/Pacifico-Regular.ttf', import.meta.url).href
+  ];
+  const loader = new TTFLoader();
+  let last;
+  for (const url of urls) {
+    try { return new FontLoader().parse(await loader.loadAsync(url)); }
+    catch (err) { last = err; }
+  }
+  throw last;
+}
+function buildNameCharm() {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: 0x1A52D4, roughness: 0.28, metalness: 0,
+    clearcoat: 1, clearcoatRoughness: 0.12, envMapIntensity: 1
+  });
+  const textOpts = {
+    font: nameFont, size: 1, depth: 0.28, curveSegments: 16,
+    bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.07, bevelOffset: 0, bevelSegments: 6
+  };
+  const geo = new TextGeometry(NAME_TEXT, textOpts);
+  geo.computeBoundingBox();
+  const raw = geo.boundingBox.getSize(new THREE.Vector3());
+  geo.center();
+  const front = new THREE.Mesh(geo, mat);
+  front.name = 'name-letters';
+  const back = new THREE.Mesh(geo, mat);
+  back.name = 'name-letters-back';
+  back.scale.setScalar(1.02);
+  back.position.z = -0.01;
+  const letters = new THREE.Group();
+  letters.add(back, front);
+  letters.rotation.z = -Math.PI / 2; // clockwise: E at the top, letter tops face right
+  letters.updateMatrixWorld(true);
+  const letterBox = new THREE.Box3().setFromObject(front);
+  const loop = new THREE.Mesh(new THREE.TorusGeometry(NAME_LOOP_R, NAME_LOOP_TUBE, 18, 32), mat);
+  loop.name = 'name-loop';
+  loop.position.set(letterBox.min.x + NAME_LOOP_R * 0.15, letterBox.max.y - NAME_LOOP_R * 0.2, 0);
+  const inner = new THREE.Group();
+  inner.add(letters, loop);
+  const letterLen = letterBox.max.y - letterBox.min.y;
+  const keyLen = makeKey().group.userData.layout.length;
+  const scale = (1.3 * keyLen) / letterLen;
+  inner.scale.setScalar(scale);
+  inner.position.set(-loop.position.x * scale, -loop.position.y * scale, -loop.position.z * scale);
+  const root = new THREE.Group();
+  root.add(inner);
+  root.updateMatrixWorld(true);
+  const after = new THREE.Box3().setFromObject(root);
+  const afterSize = after.getSize(new THREE.Vector3());
+  const textBox = new THREE.Box3().setFromObject(front);
+  const len = textBox.max.y - textBox.min.y;
+  const bw0 = textBox.max.x - textBox.min.x;
+  const bd0 = textBox.max.z - textBox.min.z;
+  let bw = bw0, bd = bd0;
+  const area = CAPSULE_VOL / Math.max(len, 1e-4);
+  if (bw * bd > area) {
+    const k = Math.sqrt(area / (bw * bd));
+    bw *= k; bd *= k;
+  }
+  const cx = (textBox.min.x + textBox.max.x) / 2;
+  const cz = (textBox.min.z + textBox.max.z) / 2;
+  const cy = (textBox.min.y + textBox.max.y) / 2;
+  const bars = [-1, 0, 1].map(i => ({
+    hx: bw / 2, hy: len / 6, hz: bd / 2,
+    x: cx, y: cy + i * (len / 3), z: cz
+  }));
+  const capGeo = new TextGeometry('E', { ...textOpts, curveSegments: 8, bevelSegments: 3 });
+  capGeo.computeBoundingBox();
+  const capH = capGeo.boundingBox.max.y - capGeo.boundingBox.min.y;
+  capGeo.dispose();
+  const pos = geo.attributes.position;
+  const samples = [];
+  for (let i = 0; i < pos.count; i += 2) {
+    const y = pos.getY(i);
+    if (y > -0.02 && y < 0.12) samples.push(pos.getX(i));
+  }
+  samples.sort((a, b) => a - b);
+  const widths = [];
+  let runStart = samples[0], prevX = samples[0];
+  for (const x of samples) {
+    if (x - prevX > 0.06) { widths.push(prevX - runStart); runStart = x; }
+    prevX = x;
+  }
+  widths.push(prevX - runStart);
+  const stems = widths.filter(w => w > 0.05 && w < 0.35).sort((a, b) => a - b);
+  const stroke = stems.length ? stems[Math.floor(stems.length / 2)] : widths[0];
+  const layout = {
+    before: { x: +raw.x.toFixed(3), y: +raw.y.toFixed(3), z: +raw.z.toFixed(3) },
+    after: { x: +afterSize.x.toFixed(3), y: +afterSize.y.toFixed(3), z: +afterSize.z.toFixed(3) },
+    letterLen: +len.toFixed(3),
+    keyLen: +keyLen.toFixed(3),
+    ratio: +(len / keyLen).toFixed(3),
+    font: 'Pacifico',
+    stroke: +stroke.toFixed(3),
+    capH: +capH.toFixed(3),
+    strokeOverCap: +(stroke / capH).toFixed(3),
+    bars
+  };
+  console.log('name charm Box3 before', layout.before, 'after', layout.after, 'letter/key', layout.ratio, 'stroke/cap', layout.strokeOverCap);
+  root.userData.layout = layout;
+  const colliders = (RA) => bars.map(b => RA.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z));
+  return { group: root, colliders };
+}
+function makeName() { if (!_nameBuilt) _nameBuilt = buildNameCharm(); return _nameBuilt; }
+
 const CHARMS = [
   { name: 'tag', links: 3, angle: -18, z: -0.17,
     link: { a: 0.040, r: 0.006, s: 1, len: 0.060 }, // round jump rings, smaller than the oval chains
@@ -1593,14 +1711,9 @@ const CHARMS = [
   { name: 'barrel', chainStyle: 'beadloop', angle: 0, z: 0.12, anchorY: 0, jointY: 0,
     build() { return buildEgg(); } },
 
-  { name: 'capsule', links: 2, angle: 18, z: 0.0, anchorY: 0.26,
-    build() {
-      const g = new THREE.Group();
-      const c = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.3, 10, 28), M.pink);
-      c.scale.z = 0.55; g.add(c); g.add(lug(0.26));
-      return g;
-    },
-    collider: (RA) => RA.ColliderDesc.capsule(0.15, 0.09) },
+  { name: 'capsule', links: 2, angle: 18, z: 0.0, anchorY: 0, jointY: 0,
+    build() { return makeName().group; },
+    collider(RA) { return makeName().colliders(RA); } },
 
   { name: 'key', links: 6, angle: 36, z: -0.32, anchorY: 0, jointY: 0,
     build() { return makeKey().group; },
@@ -1820,6 +1933,7 @@ function spawnEggLoop(c, att) {
     eggDensity: +eggDensity.toFixed(3)
   };
 }
+nameFont = await loadNameFont();
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
@@ -1975,6 +2089,15 @@ function keepEggFacing() {
   const k = CFG.ringFacing * STEP * 12;
   p.body.setAngvel({ x: w.x * 0.85 - _eu.x * k, y: w.y * 0.85 - _eu.y * k, z: w.z }, true);
 }
+// Name charm: same soft pull, so the letters stay toward the camera. In-plane swing stays free.
+function keepCapsuleFacing() {
+  const p = parts.find(q => q.name === 'capsule');
+  if (!p) return;
+  const q = p.body.rotation(), w = p.body.angvel();
+  _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
+  const k = CFG.ringFacing * STEP;
+  p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
+}
 // Key: same soft pull, so the cat stays toward the camera. In-plane swing stays free.
 function keepKeyFacing() {
   const p = parts.find(q => q.name === 'key');
@@ -2031,6 +2154,7 @@ function stepSim() {
   }
   keepRingFacing();
   keepEggFacing();
+  keepCapsuleFacing();
   keepKeyFacing();
   for (let s = 0; s < CFG.substeps; s++) {
     clampVelocities(); keepBarFacing(); keepLoopEdgeOn(); world.step(); keepBarFacing();
