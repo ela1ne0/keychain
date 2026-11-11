@@ -1942,14 +1942,25 @@ function spawnEggLoop(c, att) {
   };
 }
 function makeSplitRingGeometry(centerR, wireR) {
-  const pitch = wireR * 2;                 // 0.048: the two coils sit side by side
+  const pitch = wireR * 2;                 // 0.022: one wire diameter between the two coils
   const turns = 2.05;                      // a short overlap, so the ends read as a split
   const segs = 168;
-  const radial = 14;
+  const radial = 10;
   class Helix extends THREE.Curve {
     getPoint(t) {
       const a = t * turns * Math.PI * 2;   // gap sits on +X, away from the top and bottom threads
-      return new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, (t - 0.5) * pitch * turns);
+      // Each turn lies flat. The step of one wire diameter happens at the split,
+      // so the two coils sit side by side and the band is two wires thick.
+      const turnPos = t * turns;
+      const blend = 0.14;
+      let u;
+      if (turnPos < 1 - blend) u = 0;
+      else if (turnPos > 1 + blend) u = 1;
+      else {
+        const s = (turnPos - (1 - blend)) / (2 * blend);
+        u = s * s * (3 - 2 * s);
+      }
+      return new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, (u - 0.5) * pitch);
     }
   }
   const curve = new Helix();
@@ -1990,8 +2001,8 @@ function makeSplitRingGeometry(centerR, wireR) {
 }
 // One split ring instead of the two chain links. It threads the main ring and the letter loop.
 function spawnNameRing(c, att) {
-  const centerR = 0.17;
-  const wireR = 0.024;
+  const centerR = 0.15;
+  const wireR = 0.011;
   const built = makeName();
   const loop = built.group.userData.loop;
   const yA = +(centerR - wireR - RING_TUBE);             // inner top, offset by the main-ring wire
