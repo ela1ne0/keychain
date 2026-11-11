@@ -49,6 +49,8 @@ import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
+const NAME_SCALE = 0.85; // uniform scale of the Elaine letters. 1 = the original 1.3× key length
+
 await RAPIER.init();
 
 const gltfLoader = new GLTFLoader();
@@ -1633,7 +1635,8 @@ function buildNameCharm() {
   inner.add(letters);
   const letterLen = letterBox.max.y - letterBox.min.y;
   const keyLen = makeKey().group.userData.layout.length;
-  const scale = (1.3 * keyLen) / letterLen;
+  const baseScale = (1.3 * keyLen) / letterLen;
+  const scale = baseScale * NAME_SCALE;                 // shorter on every axis, same proportions
   inner.scale.setScalar(scale);
   inner.position.set(-anchorX * scale, -anchorYpt * scale, 0);
   // Hole must clear the split-ring wire (radius 0.024) with a 0.01 gap.
@@ -1644,20 +1647,15 @@ function buildNameCharm() {
   loop.name = 'name-loop';
   const root = new THREE.Group();
   root.add(inner, loop);
-  root.userData.loop = { r: loopR, tube: loopTube, inner: loopInner };
+  root.userData.loop = { r: loopR, tube: loopTube, inner: loopInner, hole: { x: 0, y: 0, z: 0 } };
   root.updateMatrixWorld(true);
   const after = new THREE.Box3().setFromObject(root);
   const afterSize = after.getSize(new THREE.Vector3());
   const textBox = new THREE.Box3().setFromObject(front);
   const len = textBox.max.y - textBox.min.y;
-  const bw0 = textBox.max.x - textBox.min.x;
-  const bd0 = textBox.max.z - textBox.min.z;
-  let bw = bw0, bd = bd0;
-  const area = CAPSULE_VOL / Math.max(len, 1e-4);
-  if (bw * bd > area) {
-    const k = Math.sqrt(area / (bw * bd));
-    bw *= k; bd *= k;
-  }
+  const bw = textBox.max.x - textBox.min.x;
+  const bd = textBox.max.z - textBox.min.z;
+  const heightBefore = letterLen * baseScale;
   const cx = (textBox.min.x + textBox.max.x) / 2;
   const cz = (textBox.min.z + textBox.max.z) / 2;
   const cy = (textBox.min.y + textBox.max.y) / 2;
@@ -1688,16 +1686,19 @@ function buildNameCharm() {
   const layout = {
     before: { x: +raw.x.toFixed(3), y: +raw.y.toFixed(3), z: +raw.z.toFixed(3) },
     after: { x: +afterSize.x.toFixed(3), y: +afterSize.y.toFixed(3), z: +afterSize.z.toFixed(3) },
+    heightBefore: +heightBefore.toFixed(3),
+    heightAfter: +len.toFixed(3),
     letterLen: +len.toFixed(3),
     keyLen: +keyLen.toFixed(3),
     ratio: +(len / keyLen).toFixed(3),
+    nameScale: NAME_SCALE,
     font: 'Pacifico',
     stroke: +stroke.toFixed(3),
     capH: +capH.toFixed(3),
     strokeOverCap: +(stroke / capH).toFixed(3),
     bars
   };
-  console.log('name charm Box3 before', layout.before, 'after', layout.after, 'letter/key', layout.ratio, 'stroke/cap', layout.strokeOverCap);
+  console.log('name charm height before', layout.heightBefore, 'after', layout.heightAfter, 'letter/key', layout.ratio, 'NAME_SCALE', NAME_SCALE);
   root.userData.layout = layout;
   const colliders = (RA) => bars.map(b => RA.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z));
   return { group: root, colliders };
@@ -2060,7 +2061,9 @@ function spawnNameRing(c, att) {
 
   const localB = new THREE.Vector3(0, yB, 0).applyQuaternion(q);
   const jointB = pos.clone().add(localB);
-  const cb = dyn(jointB.x, jointB.y - loop.r, jointB.z, c.damp ?? CFG.charmDamp);
+  const loopHole = loop.hole || { x: 0, y: 0, z: 0 };
+  const letterAnchor = { x: loopHole.x, y: loopHole.y + loop.r, z: loopHole.z }; // top of the loop tube; the hole center is loop.hole
+  const cb = dyn(jointB.x - letterAnchor.x, jointB.y - letterAnchor.y, jointB.z - letterAnchor.z, c.damp ?? CFG.charmDamp);
   const made = c.collider(RAPIER);
   const ringMass = body.mass();
   const letterVol = CAPSULE_VOL;
@@ -2069,7 +2072,7 @@ function spawnNameRing(c, att) {
     desc.setDensity(letterDensity).setFriction(0.4);
     world.createCollider(desc.setCollisionGroups(G_NAME).setRestitution(CFG.restitution), cb);
   }
-  joint(body, { x: 0, y: yB, z: 0 }, cb, { x: 0, y: loop.r, z: 0 });
+  joint(body, { x: 0, y: yB, z: 0 }, cb, letterAnchor);
   const group = c.build();
   const loopMesh = group.getObjectByName('name-loop');
   const wireDir = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
