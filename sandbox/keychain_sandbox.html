@@ -49,7 +49,9 @@ import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
-const NAME_SCALE = 0.85; // uniform scale of the Elaine letters. 1 = the original 1.3× key length
+const NAME_SCALE = 0.75; // uniform scale of the Elaine letters. 1 = the original 1.3× key length
+const LOOP_R = 0.046;     // blue loop centerline radius, world meters
+const LOOP_TUBE = 0.016;  // blue loop wire radius, ~1.5× the split-ring wire. Hole inner radius is LOOP_R - LOOP_TUBE
 
 await RAPIER.init();
 
@@ -1587,7 +1589,6 @@ function buildKey() {
 }
 
 const NAME_TEXT = 'Elaine';
-const NAME_LOOP_R = 0.16; // unscaled placement of the loop on the upper-left of the E
 const CAPSULE_VOL = Math.PI * 0.09 * 0.09 * 0.30 + (4 / 3) * Math.PI * 0.09 ** 3;
 let nameFont = null;
 let _nameBuilt = null;
@@ -1628,9 +1629,6 @@ function buildNameCharm() {
   letters.rotation.z = -Math.PI / 2; // clockwise: E at the top, letter tops face right
   letters.updateMatrixWorld(true);
   const letterBox = new THREE.Box3().setFromObject(front);
-  // Same upper-left point on the E as the old loop. The ring below is sized in world units.
-  const anchorX = letterBox.min.x + NAME_LOOP_R * 0.15;
-  const anchorYpt = letterBox.max.y - NAME_LOOP_R * 0.2;
   const inner = new THREE.Group();
   inner.add(letters);
   const letterLen = letterBox.max.y - letterBox.min.y;
@@ -1638,16 +1636,19 @@ function buildNameCharm() {
   const baseScale = (1.3 * keyLen) / letterLen;
   const scale = baseScale * NAME_SCALE;                 // shorter on every axis, same proportions
   inner.scale.setScalar(scale);
-  inner.position.set(-anchorX * scale, -anchorYpt * scale, 0);
-  // Hole must clear the split-ring wire (radius 0.024) with a 0.01 gap.
-  const loopTube = 0.016;
-  const loopInner = 2 * 0.024 + 0.01;
-  const loopR = loopInner + loopTube;
-  const loop = new THREE.Mesh(new THREE.TorusGeometry(loopR, loopTube, 16, 40), mat);
+  inner.updateMatrixWorld(true);
+  const fitted = new THREE.Box3().setFromObject(front);
+  const loop = new THREE.Mesh(new THREE.TorusGeometry(LOOP_R, LOOP_TUBE, 20, 48), mat);
   loop.name = 'name-loop';
+  // Upper-left outer corner of the E. Inset so the tube overlaps the letter by 40% of its radius.
+  const inset = 0.4 * LOOP_TUBE;
+  loop.position.set(fitted.min.x + inset, fitted.max.y - inset, 0);
   const root = new THREE.Group();
   root.add(inner, loop);
-  root.userData.loop = { r: loopR, tube: loopTube, inner: loopInner, hole: { x: 0, y: 0, z: 0 } };
+  root.userData.loop = {
+    r: LOOP_R, tube: LOOP_TUBE, inner: LOOP_R - LOOP_TUBE,
+    hole: { x: loop.position.x, y: loop.position.y, z: loop.position.z }
+  };
   root.updateMatrixWorld(true);
   const after = new THREE.Box3().setFromObject(root);
   const afterSize = after.getSize(new THREE.Vector3());
@@ -1655,7 +1656,7 @@ function buildNameCharm() {
   const len = textBox.max.y - textBox.min.y;
   const bw = textBox.max.x - textBox.min.x;
   const bd = textBox.max.z - textBox.min.z;
-  const heightBefore = letterLen * baseScale;
+  const heightBefore = letterLen * baseScale * 0.85; // the previous NAME_SCALE
   const cx = (textBox.min.x + textBox.max.x) / 2;
   const cz = (textBox.min.z + textBox.max.z) / 2;
   const cy = (textBox.min.y + textBox.max.y) / 2;
@@ -2062,7 +2063,8 @@ function spawnNameRing(c, att) {
   const localB = new THREE.Vector3(0, yB, 0).applyQuaternion(q);
   const jointB = pos.clone().add(localB);
   const loopHole = loop.hole || { x: 0, y: 0, z: 0 };
-  const letterAnchor = { x: loopHole.x, y: loopHole.y + loop.r, z: loopHole.z }; // top of the loop tube; the hole center is loop.hole
+  // Inner top of the hole, pulled in by the split-ring wire so the wire sits in the hole.
+  const letterAnchor = { x: loopHole.x, y: loopHole.y + (loop.r - loop.tube - wireR), z: loopHole.z };
   const cb = dyn(jointB.x - letterAnchor.x, jointB.y - letterAnchor.y, jointB.z - letterAnchor.z, c.damp ?? CFG.charmDamp);
   const made = c.collider(RAPIER);
   const ringMass = body.mass();
@@ -2074,19 +2076,15 @@ function spawnNameRing(c, att) {
   }
   joint(body, { x: 0, y: yB, z: 0 }, cb, letterAnchor);
   const group = c.build();
-  const loopMesh = group.getObjectByName('name-loop');
-  const wireDir = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
-  const zAxis = wireDir.clone();
-  const loopUp = new THREE.Vector3(0, 1, 0).addScaledVector(zAxis, -zAxis.y);
-  if (loopUp.lengthSq() < 1e-8) loopUp.set(1, 0, 0);
-  loopUp.normalize();
-  const loopX = new THREE.Vector3().crossVectors(loopUp, zAxis).normalize();
-  loopMesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(loopX, loopUp, zAxis));
   addPart(c.name, cb, group, c.z);
   const ratio = ringMass / cb.mass();
+  const loopOuter = 2 * (loop.r + loop.tube);
+  const ringDiameter = centerR * 2;
+  const loopToRing = loopOuter / ringDiameter;
   console.log('name split ring', {
     yA: +yA.toFixed(4), yB: +yB.toFixed(4),
     loopR: +loop.r.toFixed(4), loopTube: +loop.tube.toFixed(4), loopInner: +loop.inner.toFixed(4),
+    loopOuter: +loopOuter.toFixed(4), ringDiameter, loopToRing: +loopToRing.toFixed(3),
     ringMass: +ringMass.toFixed(4), letterMass: +cb.mass().toFixed(4),
     letterDensity: +letterDensity.toFixed(2), ratio: +ratio.toFixed(2)
   });
