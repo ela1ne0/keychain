@@ -50,8 +50,8 @@ import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const NAME_SCALE = 0.75; // uniform scale of the Elaine letters. 1 = the original 1.3× key length
-const LOOP_R = 0.046;     // blue loop centerline radius, world meters
-const LOOP_TUBE = 0.016;  // blue loop wire radius, ~1.5× the split-ring wire. Hole inner radius is LOOP_R - LOOP_TUBE
+const LOOP_R = 0.034;     // blue loop centerline radius, world meters
+const LOOP_TUBE = 0.013;  // blue loop wire radius. Hole inner radius is LOOP_R - LOOP_TUBE
 
 await RAPIER.init();
 
@@ -1638,16 +1638,52 @@ function buildNameCharm() {
   inner.scale.setScalar(scale);
   inner.updateMatrixWorld(true);
   const fitted = new THREE.Box3().setFromObject(front);
+  // Three boxes, one per third of the word, hugging the ink in that slice.
+  // A single box around the whole word puts the mass in the empty corners.
+  const y0 = fitted.min.y, ySpan = Math.max(fitted.max.y - fitted.min.y, 1e-4);
+  const bands = [0, 1, 2].map(() => ({
+    min: new THREE.Vector3(Infinity, Infinity, Infinity),
+    max: new THREE.Vector3(-Infinity, -Infinity, -Infinity)
+  }));
+  const vp = front.geometry.attributes.position;
+  const vv = new THREE.Vector3();
+  for (let i = 0; i < vp.count; i++) {
+    vv.fromBufferAttribute(vp, i).applyMatrix4(front.matrixWorld);
+    let band = Math.floor(((vv.y - y0) / ySpan) * 3);
+    if (band < 0) band = 0;
+    if (band > 2) band = 2;
+    bands[band].min.min(vv);
+    bands[band].max.max(vv);
+  }
+  const bars = bands.filter(b => b.min.x < Infinity).map(b => {
+    const size = b.max.clone().sub(b.min);
+    const c = b.min.clone().add(b.max).multiplyScalar(0.5);
+    return { hx: Math.max(size.x, 0.004) / 2, hy: Math.max(size.y, 0.004) / 2, hz: Math.max(size.z, 0.004) / 2, x: c.x, y: c.y, z: c.z };
+  });
+  let volSum = 0, comX = 0, comY = 0, comZ = 0;
+  for (const b of bars) {
+    const vol = 8 * b.hx * b.hy * b.hz;
+    volSum += vol; comX += vol * b.x; comY += vol * b.y; comZ += vol * b.z;
+  }
+  comX /= volSum; comY /= volSum; comZ /= volSum;
+  // Pivot sits on the top of the E, on the same screen-x as the center of mass.
+  let topY = -Infinity;
+  const reach = Math.max(LOOP_R, 0.02);
+  for (let i = 0; i < vp.count; i++) {
+    vv.fromBufferAttribute(vp, i).applyMatrix4(front.matrixWorld);
+    if (Math.abs(vv.x - comX) <= reach) topY = Math.max(topY, vv.y);
+  }
+  if (!Number.isFinite(topY)) topY = fitted.max.y;
   const loop = new THREE.Mesh(new THREE.TorusGeometry(LOOP_R, LOOP_TUBE, 20, 48), mat);
   loop.name = 'name-loop';
-  // Upper-left outer corner of the E. Inset so the tube overlaps the letter by 40% of its radius.
   const inset = 0.4 * LOOP_TUBE;
-  loop.position.set(fitted.min.x + inset, fitted.max.y - inset, 0);
+  loop.position.set(comX, topY - inset, 0);
   const root = new THREE.Group();
   root.add(inner, loop);
   root.userData.loop = {
     r: LOOP_R, tube: LOOP_TUBE, inner: LOOP_R - LOOP_TUBE,
-    hole: { x: loop.position.x, y: loop.position.y, z: loop.position.z }
+    hole: { x: loop.position.x, y: loop.position.y, z: loop.position.z },
+    com: { x: comX, y: comY, z: comZ }
   };
   root.updateMatrixWorld(true);
   const after = new THREE.Box3().setFromObject(root);
@@ -1657,13 +1693,7 @@ function buildNameCharm() {
   const bw = textBox.max.x - textBox.min.x;
   const bd = textBox.max.z - textBox.min.z;
   const heightBefore = letterLen * baseScale * 0.85; // the previous NAME_SCALE
-  const cx = (textBox.min.x + textBox.max.x) / 2;
-  const cz = (textBox.min.z + textBox.max.z) / 2;
-  const cy = (textBox.min.y + textBox.max.y) / 2;
-  const bars = [-1, 0, 1].map(i => ({
-    hx: bw / 2, hy: len / 6, hz: bd / 2,
-    x: cx, y: cy + i * (len / 3), z: cz
-  }));
+  root.userData.massTarget = 3 * bw * len * bd; // the mass the old full-word boxes had at density 3
   const capGeo = new TextGeometry('E', { ...textOpts, curveSegments: 8, bevelSegments: 3 });
   capGeo.computeBoundingBox();
   const capH = capGeo.boundingBox.max.y - capGeo.boundingBox.min.y;
@@ -1943,27 +1973,30 @@ function spawnEggLoop(c, att) {
     eggDensity: +eggDensity.toFixed(3)
   };
 }
+// 1.25 turns: one wire around the circle, overlapping itself only on a 90° arc
+// centered on local +X (the side, 90° from the top and bottom joints).
+const SPLIT_TURNS = 1.25;
+function splitRingPoint(t, centerR, wireR) {
+  const start = -Math.PI / 4;
+  const pitch = wireR * 2;
+  const tp = t * SPLIT_TURNS;
+  const a = start + tp * Math.PI * 2;
+  let z = 0;
+  let radial = centerR;
+  if (tp > 1) {
+    const blend = 0.07; // the jog onto the second layer, still inside the side arc
+    const s = Math.min(1, (tp - 1) / blend);
+    const u = s * s * (3 - 2 * s);
+    z = u * pitch;
+    radial = centerR + Math.sin(s * Math.PI) * wireR * 2; // steps around the first wire
+  }
+  return new THREE.Vector3(Math.cos(a) * radial, Math.sin(a) * radial, z);
+}
 function makeSplitRingGeometry(centerR, wireR) {
-  const pitch = wireR * 2;                 // 0.022: one wire diameter between the two coils
-  const turns = 2.05;                      // a short overlap, so the ends read as a split
   const segs = 168;
   const radial = 10;
   class Helix extends THREE.Curve {
-    getPoint(t) {
-      const a = t * turns * Math.PI * 2;   // gap sits on +X, away from the top and bottom threads
-      // Each turn lies flat. The step of one wire diameter happens at the split,
-      // so the two coils sit side by side and the band is two wires thick.
-      const turnPos = t * turns;
-      const blend = 0.14;
-      let u;
-      if (turnPos < 1 - blend) u = 0;
-      else if (turnPos > 1 + blend) u = 1;
-      else {
-        const s = (turnPos - (1 - blend)) / (2 * blend);
-        u = s * s * (3 - 2 * s);
-      }
-      return new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, (u - 0.5) * pitch);
-    }
+    getPoint(t) { return splitRingPoint(t, centerR, wireR); }
   }
   const curve = new Helix();
   const tube = new THREE.TubeGeometry(curve, segs, wireR, radial, false);
@@ -2024,32 +2057,30 @@ function spawnNameRing(c, att) {
   const localA = new THREE.Vector3(0, yA, 0).applyQuaternion(q);
   const pos = attach.clone().sub(localA);
   const ringDamp = [CFG.linkDamp[0], 0.4 / CFG.calm];    // angular damping 0.4 at the current calm
+  const letterDamp = [0.1 / CFG.calm, 0.4 / CFG.calm];   // letters: linear 0.1, angular 0.4
   const body = dyn(pos.x, pos.y, pos.z, ringDamp);
   body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
 
-  const turns = 2.05;
-  const tubeVol = turns * 2 * Math.PI * centerR * Math.PI * wireR * wireR;
-  const n = 8;
-  const coils = [-1, 1];
-  const per = tubeVol / (coils.length * n);
+  const tubeVol = SPLIT_TURNS * 2 * Math.PI * centerR * Math.PI * wireR * wireR;
+  const n = 12;
+  const per = tubeVol / n;
   const hemi = (4 / 3) * Math.PI * wireR ** 3;
   const cylLen = Math.max((per - hemi) / (Math.PI * wireR * wireR), wireR);
   const hh = cylLen / 2;
-  const pitch = wireR * 2;
-  for (const s of coils) {
-    for (let i = 0; i < n; i++) {
-      const a = ((i + 0.5) / n) * Math.PI * 2;
-      const p = new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, s * pitch * 0.5);
-      const tangentL = new THREE.Vector3(-Math.sin(a), Math.cos(a), 0);
-      const qCap = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangentL);
-      world.createCollider(
-        RAPIER.ColliderDesc.capsule(hh, wireR)
-          .setTranslation(p.x, p.y, p.z)
-          .setRotation({ x: qCap.x, y: qCap.y, z: qCap.z, w: qCap.w })
-          .setDensity(130).setFriction(0.4)
-          .setCollisionGroups(G_NAMERING).setRestitution(0),
-        body);
-    }
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n;
+    const p = splitRingPoint(t, centerR, wireR);
+    const ahead = splitRingPoint(Math.min(t + 0.02, 1), centerR, wireR);
+    const behind = splitRingPoint(Math.max(t - 0.02, 0), centerR, wireR);
+    const tangentL = ahead.sub(behind).normalize();
+    const qCap = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangentL);
+    world.createCollider(
+      RAPIER.ColliderDesc.capsule(hh, wireR)
+        .setTranslation(p.x, p.y, p.z)
+        .setRotation({ x: qCap.x, y: qCap.y, z: qCap.z, w: qCap.w })
+        .setDensity(130).setFriction(0.4)
+        .setCollisionGroups(G_NAMERING).setRestitution(0),
+      body);
   }
   joint(ringBody, att, body, { x: 0, y: yA, z: 0 });
   const mesh = new THREE.Mesh(makeSplitRingGeometry(centerR, wireR), M.chrome);
@@ -2065,11 +2096,12 @@ function spawnNameRing(c, att) {
   const loopHole = loop.hole || { x: 0, y: 0, z: 0 };
   // Inner top of the hole, pulled in by the split-ring wire so the wire sits in the hole.
   const letterAnchor = { x: loopHole.x, y: loopHole.y + (loop.r - loop.tube - wireR), z: loopHole.z };
-  const cb = dyn(jointB.x - letterAnchor.x, jointB.y - letterAnchor.y, jointB.z - letterAnchor.z, c.damp ?? CFG.charmDamp);
+  const cb = dyn(jointB.x - letterAnchor.x, jointB.y - letterAnchor.y, jointB.z - letterAnchor.z, letterDamp);
   const made = c.collider(RAPIER);
   const ringMass = body.mass();
-  const letterVol = CAPSULE_VOL;
-  const letterDensity = Math.max(3, ringMass / (8 * letterVol));
+  const bars = built.group.userData.layout.bars;
+  const boxVol = bars.reduce((s, b) => s + 8 * b.hx * b.hy * b.hz, 0);
+  const letterDensity = built.group.userData.massTarget / boxVol;
   for (const desc of (Array.isArray(made) ? made : [made])) {
     desc.setDensity(letterDensity).setFriction(0.4);
     world.createCollider(desc.setCollisionGroups(G_NAME).setRestitution(CFG.restitution), cb);
@@ -2081,6 +2113,12 @@ function spawnNameRing(c, att) {
   const loopOuter = 2 * (loop.r + loop.tube);
   const ringDiameter = centerR * 2;
   const loopToRing = loopOuter / ringDiameter;
+  const com = cb.localCom();
+  console.log('name letters balance', {
+    com: { x: +com.x.toFixed(4), y: +com.y.toFixed(4), z: +com.z.toFixed(4) },
+    pivot: { x: +letterAnchor.x.toFixed(4), y: +letterAnchor.y.toFixed(4), z: +letterAnchor.z.toFixed(4) },
+    offsetX: +(letterAnchor.x - com.x).toFixed(4)
+  });
   console.log('name split ring', {
     yA: +yA.toFixed(4), yB: +yB.toFixed(4),
     loopR: +loop.r.toFixed(4), loopTube: +loop.tube.toFixed(4), loopInner: +loop.inner.toFixed(4),
@@ -2246,14 +2284,22 @@ function keepEggFacing() {
   const k = CFG.ringFacing * STEP * 12;
   p.body.setAngvel({ x: w.x * 0.85 - _eu.x * k, y: w.y * 0.85 - _eu.y * k, z: w.z }, true);
 }
-// Name charm: same soft pull, so the letters stay toward the camera. In-plane swing stays free.
+// Name charm: yaw keeps the front toward the camera. Roll (about the camera axis) only
+// pulls back once the word is more than 8° off vertical, so a normal swing stays free.
 function keepCapsuleFacing() {
   const p = parts.find(q => q.name === 'capsule');
   if (!p) return;
   const q = p.body.rotation(), w = p.body.angvel();
   _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
   const k = CFG.ringFacing * STEP;
-  p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
+  const rollLim = 8 * Math.PI / 180;
+  const roll = _eu.z;
+  const excess = Math.abs(roll) > rollLim ? roll - Math.sign(roll) * rollLim : 0;
+  p.body.setAngvel({
+    x: w.x * 0.9 - _eu.x * k,
+    y: w.y * 0.9 - _eu.y * k,
+    z: w.z - excess * k * 0.35
+  }, true);
 }
 // Key: same soft pull, so the cat stays toward the camera. In-plane swing stays free.
 function keepKeyFacing() {
