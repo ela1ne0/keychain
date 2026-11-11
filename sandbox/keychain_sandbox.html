@@ -1585,8 +1585,7 @@ function buildKey() {
 }
 
 const NAME_TEXT = 'Elaine';
-const NAME_LOOP_R = 0.16;
-const NAME_LOOP_TUBE = 0.07;
+const NAME_LOOP_R = 0.16; // unscaled placement of the loop on the upper-left of the E
 const CAPSULE_VOL = Math.PI * 0.09 * 0.09 * 0.30 + (4 / 3) * Math.PI * 0.09 ** 3;
 let nameFont = null;
 let _nameBuilt = null;
@@ -1627,18 +1626,25 @@ function buildNameCharm() {
   letters.rotation.z = -Math.PI / 2; // clockwise: E at the top, letter tops face right
   letters.updateMatrixWorld(true);
   const letterBox = new THREE.Box3().setFromObject(front);
-  const loop = new THREE.Mesh(new THREE.TorusGeometry(NAME_LOOP_R, NAME_LOOP_TUBE, 18, 32), mat);
-  loop.name = 'name-loop';
-  loop.position.set(letterBox.min.x + NAME_LOOP_R * 0.15, letterBox.max.y - NAME_LOOP_R * 0.2, 0);
+  // Same upper-left point on the E as the old loop. The ring below is sized in world units.
+  const anchorX = letterBox.min.x + NAME_LOOP_R * 0.15;
+  const anchorYpt = letterBox.max.y - NAME_LOOP_R * 0.2;
   const inner = new THREE.Group();
-  inner.add(letters, loop);
+  inner.add(letters);
   const letterLen = letterBox.max.y - letterBox.min.y;
   const keyLen = makeKey().group.userData.layout.length;
   const scale = (1.3 * keyLen) / letterLen;
   inner.scale.setScalar(scale);
-  inner.position.set(-loop.position.x * scale, -loop.position.y * scale, -loop.position.z * scale);
+  inner.position.set(-anchorX * scale, -anchorYpt * scale, 0);
+  // Hole must clear the split-ring wire (radius 0.024) with a 0.01 gap.
+  const loopTube = 0.016;
+  const loopInner = 2 * 0.024 + 0.01;
+  const loopR = loopInner + loopTube;
+  const loop = new THREE.Mesh(new THREE.TorusGeometry(loopR, loopTube, 16, 40), mat);
+  loop.name = 'name-loop';
   const root = new THREE.Group();
-  root.add(inner);
+  root.add(inner, loop);
+  root.userData.loop = { r: loopR, tube: loopTube, inner: loopInner };
   root.updateMatrixWorld(true);
   const after = new THREE.Box3().setFromObject(root);
   const afterSize = after.getSize(new THREE.Vector3());
@@ -1711,7 +1717,7 @@ const CHARMS = [
   { name: 'barrel', chainStyle: 'beadloop', angle: 0, z: 0.12, anchorY: 0, jointY: 0,
     build() { return buildEgg(); } },
 
-  { name: 'capsule', links: 2, angle: 18, z: 0.0, anchorY: 0, jointY: 0,
+  { name: 'capsule', chainStyle: 'splitring', angle: 46, z: 0.0, anchorY: 0, jointY: 0,
     build() { return makeName().group; },
     collider(RA) { return makeName().colliders(RA); } },
 
@@ -1730,12 +1736,14 @@ world.timestep = STEP / CFG.substeps;
 try { world.integrationParameters.numSolverIterations = CFG.solverIters; } catch (e) {}
 
 // collision groups: (membership << 16) | filter
-const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020);  // charms hit charms, the bow, earbuds, cursor, the egg and its bead loop
-const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020);   // bow hits other charms + cursor, not its own cords or buds
-const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020);   // earbuds, remote, cords: other charms + cursor, not each other or the bow
-const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020);
-const G_EGG    = (0x0020 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008);    // egg hits other charms, not its own beads
-const G_EGGCHAIN = (0x0010 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008);  // beads and split ring: other charms, not each other or the egg
+const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040);  // charms hit charms, the bow, earbuds, cursor, the egg, its bead loop, and the name split ring
+const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040);   // bow hits other charms + cursor, not its own cords or buds
+const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040);   // earbuds, remote, cords: other charms + cursor, not each other or the bow
+const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020 | 0x0040);
+const G_EGG    = (0x0020 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040);    // egg hits other charms, not its own beads
+const G_EGGCHAIN = (0x0010 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040);  // beads and split ring: other charms, not each other or the egg
+const G_NAME   = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020); // letters: every charm, but not their own split ring
+const G_NAMERING = (0x0040 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020); // split ring hits other charms, not the main ring (no group) or the letters
 const G_NONE   = 0x00000000;                           // ring + chain links: mass only, no contacts
 
 const parts = [];                        // every body we bake: {name, body, obj}
@@ -1933,12 +1941,149 @@ function spawnEggLoop(c, att) {
     eggDensity: +eggDensity.toFixed(3)
   };
 }
+function makeSplitRingGeometry(centerR, wireR) {
+  const pitch = wireR * 2;                 // 0.048: the two coils sit side by side
+  const turns = 2.05;                      // a short overlap, so the ends read as a split
+  const segs = 168;
+  const radial = 14;
+  class Helix extends THREE.Curve {
+    getPoint(t) {
+      const a = t * turns * Math.PI * 2;   // gap sits on +X, away from the top and bottom threads
+      return new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, (t - 0.5) * pitch * turns);
+    }
+  }
+  const curve = new Helix();
+  const tube = new THREE.TubeGeometry(curve, segs, wireR, radial, false);
+  const pos = tube.attributes.position;
+  const ring = radial + 1;
+  const taperN = 12;
+  const tip = 0.58;                        // meets the rounded cap
+  const tmp = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  for (let i = 0; i <= segs; i++) {
+    const fromEnd = Math.min(i, segs - i);
+    if (fromEnd >= taperN) continue;
+    const u = fromEnd / taperN;
+    const scale = tip + (1 - tip) * Math.sin(u * Math.PI / 2);
+    center.set(0, 0, 0);
+    for (let j = 0; j < ring; j++) {
+      tmp.fromBufferAttribute(pos, i * ring + j);
+      center.add(tmp);
+    }
+    center.multiplyScalar(1 / ring);
+    for (let j = 0; j < ring; j++) {
+      const idx = i * ring + j;
+      tmp.fromBufferAttribute(pos, idx);
+      tmp.sub(center).multiplyScalar(scale).add(center);
+      pos.setXYZ(idx, tmp.x, tmp.y, tmp.z);
+    }
+  }
+  tube.computeVertexNormals();
+  const capR = wireR * tip;
+  const start = curve.getPoint(0);
+  const end = curve.getPoint(1);
+  const capA = new THREE.SphereGeometry(capR, 12, 8);
+  capA.translate(start.x, start.y, start.z);
+  const capB = new THREE.SphereGeometry(capR, 12, 8);
+  capB.translate(end.x, end.y, end.z);
+  return mergeGeometries([tube, capA, capB]);
+}
+// One split ring instead of the two chain links. It threads the main ring and the letter loop.
+function spawnNameRing(c, att) {
+  const centerR = 0.17;
+  const wireR = 0.024;
+  const built = makeName();
+  const loop = built.group.userData.loop;
+  const yA = +(centerR - wireR - RING_TUBE);             // inner top, offset by the main-ring wire
+  const yB = -(centerR - wireR - loop.tube);             // inner bottom, offset by the letter-loop wire
+  // Edge-on (hole along X) hangs with the joints vertical. Yaw 50° about Y opens the
+  // ring toward the camera. Local Y stays world-up, so gravity doesn't twist it shut.
+  const yaw = THREE.MathUtils.degToRad(-50);
+  const hole = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  const xAxis = new THREE.Vector3().crossVectors(yAxis, hole).normalize();
+  const qOpen = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, hole));
+  const run = (yA - yB) + loop.r;
+  const phi = Math.asin(THREE.MathUtils.clamp((c.z || 0) / run, -0.5, 0.5));
+  const qTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), phi);
+  const q = qTilt.clone().multiply(qOpen);               // bottom of the ring swings toward the depth lane
+  const attach = new THREE.Vector3(att.x, ringCY + att.y, 0);
+  const localA = new THREE.Vector3(0, yA, 0).applyQuaternion(q);
+  const pos = attach.clone().sub(localA);
+  const ringDamp = [CFG.linkDamp[0], 0.4 / CFG.calm];    // angular damping 0.4 at the current calm
+  const body = dyn(pos.x, pos.y, pos.z, ringDamp);
+  body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+
+  const turns = 2.05;
+  const tubeVol = turns * 2 * Math.PI * centerR * Math.PI * wireR * wireR;
+  const n = 8;
+  const coils = [-1, 1];
+  const per = tubeVol / (coils.length * n);
+  const hemi = (4 / 3) * Math.PI * wireR ** 3;
+  const cylLen = Math.max((per - hemi) / (Math.PI * wireR * wireR), wireR);
+  const hh = cylLen / 2;
+  const pitch = wireR * 2;
+  for (const s of coils) {
+    for (let i = 0; i < n; i++) {
+      const a = ((i + 0.5) / n) * Math.PI * 2;
+      const p = new THREE.Vector3(Math.cos(a) * centerR, Math.sin(a) * centerR, s * pitch * 0.5);
+      const tangentL = new THREE.Vector3(-Math.sin(a), Math.cos(a), 0);
+      const qCap = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangentL);
+      world.createCollider(
+        RAPIER.ColliderDesc.capsule(hh, wireR)
+          .setTranslation(p.x, p.y, p.z)
+          .setRotation({ x: qCap.x, y: qCap.y, z: qCap.z, w: qCap.w })
+          .setDensity(130).setFriction(0.4)
+          .setCollisionGroups(G_NAMERING).setRestitution(0),
+        body);
+    }
+  }
+  joint(ringBody, att, body, { x: 0, y: yA, z: 0 });
+  const mesh = new THREE.Mesh(makeSplitRingGeometry(centerR, wireR), M.chrome);
+  mesh.name = 'name-split-ring';
+  mesh.userData.anchors = {
+    mainRing: { x: 0, y: +yA.toFixed(4), z: 0 },
+    letters: { x: 0, y: +yB.toFixed(4), z: 0 }
+  };
+  addPart(`${c.name}_ring`, body, mesh, c.z);
+
+  const localB = new THREE.Vector3(0, yB, 0).applyQuaternion(q);
+  const jointB = pos.clone().add(localB);
+  const cb = dyn(jointB.x, jointB.y - loop.r, jointB.z, c.damp ?? CFG.charmDamp);
+  const made = c.collider(RAPIER);
+  const ringMass = body.mass();
+  const letterVol = CAPSULE_VOL;
+  const letterDensity = Math.max(3, ringMass / (8 * letterVol));
+  for (const desc of (Array.isArray(made) ? made : [made])) {
+    desc.setDensity(letterDensity).setFriction(0.4);
+    world.createCollider(desc.setCollisionGroups(G_NAME).setRestitution(CFG.restitution), cb);
+  }
+  joint(body, { x: 0, y: yB, z: 0 }, cb, { x: 0, y: loop.r, z: 0 });
+  const group = c.build();
+  const loopMesh = group.getObjectByName('name-loop');
+  const wireDir = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
+  const zAxis = wireDir.clone();
+  const loopUp = new THREE.Vector3(0, 1, 0).addScaledVector(zAxis, -zAxis.y);
+  if (loopUp.lengthSq() < 1e-8) loopUp.set(1, 0, 0);
+  loopUp.normalize();
+  const loopX = new THREE.Vector3().crossVectors(loopUp, zAxis).normalize();
+  loopMesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(loopX, loopUp, zAxis));
+  addPart(c.name, cb, group, c.z);
+  const ratio = ringMass / cb.mass();
+  console.log('name split ring', {
+    yA: +yA.toFixed(4), yB: +yB.toFixed(4),
+    loopR: +loop.r.toFixed(4), loopTube: +loop.tube.toFixed(4), loopInner: +loop.inner.toFixed(4),
+    ringMass: +ringMass.toFixed(4), letterMass: +cb.mass().toFixed(4),
+    letterDensity: +letterDensity.toFixed(2), ratio: +ratio.toFixed(2)
+  });
+}
 nameFont = await loadNameFont();
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
   if (c.name === 'bar') { earbuds.spawn({ ringBody, att, zLane: c.z }); continue; }
   if (c.chainStyle === 'beadloop') { spawnEggLoop(c, att); continue; }
+  if (c.chainStyle === 'splitring') { spawnNameRing(c, att); continue; }
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
   const linkLen = c.link ? c.link.len : CFG.linkLen;
   const half = linkLen / 2;
