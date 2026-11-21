@@ -1856,20 +1856,35 @@ function spawnEggLoop(c, att) {
   const halfN = nBeads / 2;
   const D = 0.45 * m.H * (nBeads / 26);                  // same bead spacing as the 26-bead loop; a longer chain hangs lower
   const sep = beadR * 3.4;                               // the two strands stay visibly apart
-  const wireR = 0.012 * m.width;
-  const outerR = 0.11 * m.width;                          // 0.22 × width is the outside diameter
-  const centerR = outerR - wireR;
-  const innerTop = centerR - wireR;
-  const thread = innerTop - RING_TUBE;
-  const run = thread + D;
+  const wireR = 0.012 * m.width;                         // wire unchanged; only the centerline grows
+  const oldCenter = 0.11 * m.width - wireR;
+  const innerMin = 1.6 * RING_TUBE;                       // hole must clear the main-ring wire with air around it
+  const centerR = Math.max(oldCenter * 1.3, innerMin + wireR);
+  const innerR = centerR - wireR;
+  // The hanger leans with the egg's depth lane and the ring is yawed open toward the camera,
+  // so a zero gap at the crown lets the coil clip the main wire. This seat keeps the wire
+  // at the top of the hole with a few millimetres of air, still under the 6 mm check.
+  const seat = 0.0038;
+  const yA = innerR - RING_TUBE - seat;
+  const yB = -(innerR - beadR);                           // top bead center, its surface on the inner bottom of the hole
+  const run = yA + D;
   const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
   _q.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi)));
   const qd = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
   const down = new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi));
   const side = new THREE.Vector3().crossVectors(down, new THREE.Vector3(0, 0, 1)).normalize();
+  // Yaw about the hanger so the hole opens toward the camera. Local Y stays the hanger axis,
+  // so this turn does not lean the ring. The chain below keeps the un-yawed pitch.
+  const yaw = THREE.MathUtils.degToRad(34);
+  const yAxis = down.clone().negate();
+  const tangent = new THREE.Vector3(1, 0, 0).sub(yAxis.clone().multiplyScalar(yAxis.x)).normalize();
+  const towardCam = new THREE.Vector3().crossVectors(tangent, yAxis).normalize();
+  const hole = tangent.clone().multiplyScalar(Math.cos(yaw)).addScaledVector(towardCam, Math.sin(yaw)).normalize();
+  const zAxis = new THREE.Vector3().crossVectors(hole, yAxis).normalize();
+  const qRing = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(hole, yAxis, zAxis));
 
   const attach = new THREE.Vector3(att.x, ringCY + att.y, 0);
-  _off.set(0, thread, 0).applyQuaternion(_q);
+  _off.set(0, yA, 0).applyQuaternion(_q);
   const splitPos = attach.clone().sub(_off);
   const eyeletPos = splitPos.clone().addScaledVector(down, D);
 
@@ -1882,22 +1897,56 @@ function spawnEggLoop(c, att) {
   const ringGeo = new THREE.TubeGeometry(new SplitHelix(), 96, wireR, 8, false);
   ringGeo.rotateY(Math.PI / 2);                          // hole along X, so the main ring threads it
   const ringBodyL = dyn(splitPos.x, splitPos.y, splitPos.z, CFG.linkDamp);
-  ringBodyL.setRotation(qd, true);
-  const ringBallR = centerR * 0.9;
+  ringBodyL.setRotation({ x: qRing.x, y: qRing.y, z: qRing.z, w: qRing.w }, true);
+  if (ringBodyL.enableCcd) ringBodyL.enableCcd(true);
   const beadVol = (4 / 3) * Math.PI * beadR ** 3;
   const beadMass = 8000 * beadVol;                       // dense enough that the tiny bodies stay stable
-  const ringVol = (4 / 3) * Math.PI * ringBallR ** 3;
-  world.createCollider(
-    RAPIER.ColliderDesc.ball(ringBallR).setDensity((6 * beadMass) / ringVol).setFriction(0.4)
-      .setCollisionGroups(G_EGGCHAIN).setRestitution(0), ringBodyL);
-  joint(ringBody, att, ringBodyL, { x: 0, y: thread, z: 0 });
-  addPart('barrel_ring', ringBodyL, new THREE.Mesh(ringGeo, M.chrome));
+  // Same helix the mesh uses, in body space (after the Y rotation that aims the hole along X).
+  const coilPitch = wireR * 2.2;
+  const helixAt = (t) => {
+    const a = t * Math.PI * 4;
+    const zOff = (t - 0.5) * coilPitch;
+    return new THREE.Vector3(zOff, Math.sin(a) * centerR, -Math.cos(a) * centerR);
+  };
+  const colR = wireR + 0.004;
+  const nCaps = 32;
+  const capLocals = [];
+  const samples = [];
+  const pending = [];
+  let capVol = 0;
+  for (let i = 0; i < nCaps; i++) {
+    const a = helixAt(i / nCaps);
+    const b = helixAt((i + 1) / nCaps);
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    const seg = b.clone().sub(a);
+    const len = seg.length() || 1;
+    const hh = Math.max(len / 2 - colR * 0.15, 0.001);
+    const qCap = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), seg.multiplyScalar(1 / len));
+    capVol += Math.PI * colR * colR * hh * 2 + (4 / 3) * Math.PI * colR ** 3;
+    pending.push({ mid, hh, qCap });
+    capLocals.push({ x: mid.x, y: mid.y, z: mid.z, hh, r: colR });
+    samples.push({ x: mid.x, y: mid.y, z: mid.z });
+  }
+  const ringDensity = (6 * beadMass) / capVol;           // same mass as before: six beads, so the loop's ratios hold
+  for (const p of pending) {
+    world.createCollider(
+      RAPIER.ColliderDesc.capsule(p.hh, colR)
+        .setTranslation(p.mid.x, p.mid.y, p.mid.z)
+        .setRotation({ x: p.qCap.x, y: p.qCap.y, z: p.qCap.z, w: p.qCap.w })
+        .setDensity(ringDensity).setFriction(0.4)
+        .setCollisionGroups(G_EGGCHAIN).setRestitution(0), ringBodyL);
+  }
+  joint(ringBody, att, ringBodyL, { x: 0, y: yA, z: 0 });
+  const ringMesh = new THREE.Mesh(ringGeo, M.chrome);
+  ringMesh.userData.jump = { centerR, wireR, innerR, yA, yB, colR, samples };
+  addPart('barrel_ring', ringBodyL, ringMesh);
 
+  const botWorld = splitPos.clone().add(new THREE.Vector3(0, yB, 0).applyQuaternion(_q));
   const spots = [];
   for (let i = 0; i < nBeads; i++) {
     const u = i <= halfN ? i / halfN : (nBeads - i) / halfN;
     const sgn = i <= halfN ? 1 : -1;
-    const p = splitPos.clone().lerp(eyeletPos, u);
+    const p = botWorld.clone().lerp(eyeletPos, u);
     // Ends pass through the ring and the eyelet; the strands bow apart between them.
     if (i !== 0 && i !== halfN) p.addScaledVector(side, sgn * sep * Math.sin(Math.PI * u));
     spots.push(p);
@@ -1950,7 +1999,7 @@ function spawnEggLoop(c, att) {
     joint(bar, { x: 0, y: -len / 2, z: 0 }, bodies[i], { x: 0, y: 0, z: 0 });
     joint(bar, { x: 0, y: len / 2, z: 0 }, bodies[j], { x: 0, y: 0, z: 0 });
   }
-  joint(ringBodyL, { x: 0, y: 0, z: 0 }, bodies[0], { x: 0, y: 0, z: 0 });   // top bead sits in the split ring
+  joint(ringBodyL, { x: 0, y: yB, z: 0 }, bodies[0], { x: 0, y: 0, z: 0 });   // top bead sits in the bottom of the hole
   const eggBody = dyn(eyeletPos.x, eyeletPos.y, eyeletPos.z, CFG.charmDamp);
   const hullPts = [];
   for (let j = 0; j < m.pts.length; j += 4) {
@@ -1969,6 +2018,7 @@ function spawnEggLoop(c, att) {
   world.createCollider(RAPIER.ColliderDesc.convexHull(hull).setDensity(eggDensity).setFriction(0.4).setCollisionGroups(G_EGG).setRestitution(0), eggBody);
   joint(bodies[halfN], { x: 0, y: 0, z: 0 }, eggBody, { x: 0, y: 0, z: 0 }); // bottom bead sits in the eyelet
   addPart(c.name, eggBody, c.build(), c.z);
+  const chainWireR = beadR * 0.34;
   eggLoopMeta = {
     beads: nBeads,
     beadR: +beadR.toFixed(5),
@@ -1977,8 +2027,25 @@ function spawnEggLoop(c, att) {
     eggH: +(m.H * EGG_SCALE).toFixed(4),
     ratio: +(D / (m.H * EGG_SCALE)).toFixed(3),
     beadMass: +beadMass.toFixed(5),
-    eggDensity: +eggDensity.toFixed(3)
+    eggDensity: +eggDensity.toFixed(3),
+    jump: {
+      centerR: +centerR.toFixed(5),
+      wireR: +wireR.toFixed(5),
+      innerR: +innerR.toFixed(5),
+      holeOverTube: +(innerR / RING_TUBE).toFixed(3),
+      yA: +yA.toFixed(5),
+      yB: +yB.toFixed(5),
+      beadAir: +(innerR - beadR).toFixed(5),
+      wireAir: +(innerR - chainWireR).toFixed(5),
+      scale: +(centerR / oldCenter).toFixed(3),
+      colR: +colR.toFixed(5),
+      nCaps,
+      ringMass: +ringBodyL.mass().toFixed(5),
+      massRatio: +(ringBodyL.mass() / beadMass).toFixed(2),
+      ccd: !!(ringBodyL.isCcdEnabled && ringBodyL.isCcdEnabled())
+    }
   };
+  console.log('egg jump ring', JSON.stringify(eggLoopMeta.jump));
 }
 // 1.25 turns: one wire around the circle, overlapping itself only on a 90° arc
 // centered on local +X (the side, 90° from the top and bottom joints).
