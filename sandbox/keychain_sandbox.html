@@ -1525,7 +1525,7 @@ const CAT_EMBED = 0.015;                // base sunk this far into the bottom ba
 const CAT_TOP_GAP_MIN = 0.02;           // ear tips stay at least this far under the window top
 const CAT_EYE_RATIO = 0.16;             // eye diameter / cat width
 const CAT_BEVEL = 0.004;                // chamfer, size and thickness
-const CAT_FACET = 0.006;                // max z displacement of the face's interior vertices
+const CAT_FACET = 0.012;                // max z displacement of the face's interior vertices
 const CAT_EYE_DEPTH = 0.008;
 const CAT_INNER_EAR_LIFT = 0.004;
 const KEY_LIGHT = { color: 0xffffff, intensity: 0.8, position: [-2.0, 3.4, 2.6] }; // soft, from upper left
@@ -1794,23 +1794,43 @@ function makeLowPolyCat({ winW, winH, keyThick }) {
     ], hiMat, 'key-cat-eye-highlight');
   }
 
-  // Cheeks, nose, frown.
+  // Cheeks, nose, frown. Subdivided and dropped onto the face, so they bend over the facet creases.
+  const faceTris = (tris2, lift, mat, name, sub = 8) => {
+    const ps = [];
+    for (const [A, B, C] of tris2) {
+      const at = (i, j) => {
+        const a = 1 - (i + j) / sub, b = i / sub, d = j / sub;
+        return onFace(A[0] * a + B[0] * b + C[0] * d, A[1] * a + B[1] * b + C[1] * d, lift);
+      };
+      const push = (p, q, r) => {
+        if (!ccw(p, q, r)) [q, r] = [r, q];
+        ps.push(p.x, p.y, p.z, q.x, q.y, q.z, r.x, r.y, r.z);
+      };
+      for (let i = 0; i < sub; i++) {
+        for (let j = 0; j < sub - i; j++) {
+          push(at(i, j), at(i + 1, j), at(i, j + 1));
+          if (i + j < sub - 1) push(at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+        }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(ps, 3));
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat);
+    m.name = name;
+    group.add(m);
+  };
   const cheekMat = flat(CAT_CHEEK, 0.6);
-  for (const sx of [-1, 1]) {
-    polyMesh([onFace(sx * 0.52, -0.34, 0.0012), onFace(sx * 0.80, -0.38, 0.0012), onFace(sx * 0.63, -0.53, 0.0012)],
-      cheekMat, 'key-cat-cheek');
-  }
+  for (const sx of [-1, 1]) faceTris([[[sx * 0.52, -0.34], [sx * 0.80, -0.38], [sx * 0.63, -0.53]]], 0.0012, cheekMat, 'key-cat-cheek');
   const lineMat = flat(CAT_LINE, 0.5);
-  polyMesh([onFace(-0.085, -0.235, 0.001), onFace(0.085, -0.235, 0.001), onFace(0, -0.335, 0.001)], lineMat, 'key-cat-nose');
+  faceTris([[[-0.085, -0.235], [0.085, -0.235], [0, -0.335]]], 0.001, lineMat, 'key-cat-nose');
   const mw = 0.035;
   for (const sx of [-1, 1]) {
     const a = [0, -0.40], b = [sx * 0.15, -0.50];
     const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
     const nx = -dy / len * mw / 2, ny = dx / len * mw / 2;
-    polyMesh([
-      onFace(a[0] + nx, a[1] + ny, 0.001), onFace(b[0] + nx, b[1] + ny, 0.001),
-      onFace(b[0] - nx, b[1] - ny, 0.001), onFace(a[0] - nx, a[1] - ny, 0.001)
-    ], lineMat, 'key-cat-mouth');
+    const q = [[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [b[0] - nx, b[1] - ny], [a[0] - nx, a[1] - ny]];
+    faceTris([[q[0], q[1], q[2]], [q[0], q[2], q[3]]], 0.001, lineMat, 'key-cat-mouth', 4);
   }
 
   const s = bounds(off);
