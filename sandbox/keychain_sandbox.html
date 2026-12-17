@@ -839,9 +839,12 @@ const FIG_SPLIT = { centerR: 0.06, wireR: 0.008, yaw: 35, caps: 12 };
 const FIG_MASS = 3 * (8 * 0.21 * 0.23 * 0.045);  // old sketchbook charm mass
 const FIG_DENSITY = 130;                     // starting density; rescaled so the total is FIG_MASS
 const FIG_MARGIN = 0.004;                    // collider rounding
+const FIG_SOFT_CCD = 0.03;                   // predictive contact distance for fast shoves
 const FIG_YAW_LIMIT = 15;                    // degrees
 const FIG_ROLL_LIMIT = 8;
 const FIG_FACING_GAIN = 6;
+const FIG_YAW_PAST_GAIN = 8;                 // extra yaw pull for the part past FIG_YAW_LIMIT
+const FIG_PITCH_SHARE = 8;                   // pitch pull, as a share of the yaw pull: holds her upright against the depth-lane pull
 const FIG_PX = { cx: 497, top: 166, foot: 617 };   // drawing pixels: center line, hair top, shoe bottom
 const FIG_OUTLINES = {
   hairBack: [[452,166],[546,166],[598,186],[628,222],[642,290],[642,396],[622,432],[600,400],[586,362],[412,362],[412,394],[376,424],[362,404],[354,290],[366,222],[396,186]],
@@ -1514,13 +1517,17 @@ const CAT_INNER_EAR = 0xf2b9bd;
 const CAT_EYE = 0x3a8fe0;
 const CAT_CHEEK = 0xf2a7ac;
 const CAT_LINE = 0x6b4a4a;              // nose and frown
-const CAT_DEPTH_RATIO = 0.7;            // cat thickness / key thickness
+const CAT_DEPTH_RATIO = 0.85;           // cat thickness / key thickness; the frame stands proud of it on both faces
+const CAT_HEIGHT_RATIO = 0.90;          // ear tips to base / window height
+const CAT_WIDTH_RATIO = 1.15;           // cheek to cheek / cat height
+const CAT_X_FRAC = 0.32;                // cat centre, from the window's left edge, as a fraction of window width
+const CAT_EMBED = 0.015;                // base sunk this far into the bottom bar
+const CAT_TOP_GAP_MIN = 0.02;           // ear tips stay at least this far under the window top
+const CAT_EYE_RATIO = 0.16;             // eye diameter / cat width
 const CAT_BEVEL = 0.004;                // chamfer, size and thickness
 const CAT_FACET = 0.006;                // max z displacement of the face's interior vertices
-const CAT_FILL = 0.70;                  // cat height / window height (0.52 gives a 0.02 gap top and bottom)
 const CAT_EYE_DEPTH = 0.008;
 const CAT_INNER_EAR_LIFT = 0.004;
-const CAT_BRIDGE_W = 0.012;             // clear bridges from the ear tips to the frame
 const KEY_LIGHT = { color: 0xffffff, intensity: 0.8, position: [-2.0, 3.4, 2.6] }; // soft, from upper left
 
 let _keyBuilt = null;
@@ -1620,12 +1627,13 @@ function makeKeyDecals(k) {
   back.name = 'key-print-back';
   return [front, back];
 }
-// Low-poly cat head, built in world metres and centred on the window. Straight edges only.
-function makeLowPolyCat({ winW, winH, keyThick, bridgeMat }) {
+// Low-poly cat head, built in world metres about the window centre. Straight edges only.
+// It sits on the bottom bar, left of centre, with its flat base sunk into the frame.
+function makeLowPolyCat({ winW, winH, keyThick }) {
   const c = CAT_BEVEL;
-  const catH = CAT_FILL * winH;
+  const catH = CAT_HEIGHT_RATIO * winH, catW = CAT_WIDTH_RATIO * catH;
   const U = [
-    [0, -0.95], [0.45, -0.72], [0.95, -0.32], [1.0, 0.08], [0.86, 0.42], [0.80, 1.05], [0.36, 0.58], [0.16, 0.62],
+    [0, -0.95], [0.42, -0.92], [0.95, -0.32], [1.0, 0.08], [0.86, 0.42], [0.80, 1.05], [0.36, 0.58], [0.16, 0.62],
     [0, 0.64], [-0.16, 0.62], [-0.36, 0.58], [-0.80, 1.05], [-0.86, 0.42], [-1.0, 0.08], [-0.95, -0.32], [-0.45, -0.72]
   ];
   // Interior points: [x, y, height in CAT_FACET units]. Forehead/muzzle ridge, raised nose, sunken cheek planes.
@@ -1642,24 +1650,34 @@ function makeLowPolyCat({ winW, winH, keyThick, bridgeMat }) {
     const m = n0.clone().add(n1).normalize();
     return p.clone().addScaledVector(m, c / Math.max(m.dot(n0), 0.35));
   });
-  const yRange = (pts) => pts.reduce((r, p) => [Math.min(r[0], p.y), Math.max(r[1], p.y)], [Infinity, -Infinity]);
-  // Size and centre from the silhouette: the chamfer adds a fixed amount, so solve for the outline scale.
-  let k = 1, yOff = 0;
-  {
-    const probe = outward(U.map(([x, y]) => new THREE.Vector2(x, y).multiplyScalar(0.05)));
-    const [lo, hi] = yRange(probe);
-    k = (catH - ((hi - lo) - 2.0 * 0.05)) / 2.0;
-    const [lo2, hi2] = yRange(outward(U.map(([x, y]) => new THREE.Vector2(x * k, y * k))));
-    yOff = (lo2 + hi2) / 2;
+  const bounds = (pts) => pts.reduce((b, p) => ({
+    x0: Math.min(b.x0, p.x), x1: Math.max(b.x1, p.x), y0: Math.min(b.y0, p.y), y1: Math.max(b.y1, p.y)
+  }), { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity });
+  // Size from the silhouette: the chamfer adds a near-fixed amount, so solve for the outline scales (U spans 2 × 2).
+  const scaled = (kx, ky) => U.map(([x, y]) => new THREE.Vector2(x * kx, y * ky));
+  let kx = catW / 2, ky = catH / 2;
+  for (let it = 0; it < 6; it++) {
+    const b = bounds(outward(scaled(kx, ky)));
+    kx += (catW - (b.x1 - b.x0)) / 2;
+    ky += (catH - (b.y1 - b.y0)) / 2;
   }
-  const W2 = (ux, uy) => new THREE.Vector2(ux * k, uy * k - yOff);
+  const b0 = bounds(outward(scaled(kx, ky)));
+  const winBottom = -winH / 2;
+  const ox = -winW / 2 + CAT_X_FRAC * winW - (b0.x0 + b0.x1) / 2;
+  const oy = winBottom - CAT_EMBED - b0.y0;
+  const W2 = (ux, uy) => new THREE.Vector2(ux * kx + ox, uy * ky + oy);
   const P = U.map(([x, y]) => W2(x, y));
   const n = P.length;
   const T = CAT_DEPTH_RATIO * keyThick;
   const zf = T / 2, zb = -T / 2;
+  const zInFrame = keyThick / 2 - 0.0015;            // facets inside the bottom bar stay under its face
   const front = [
     ...P.map(p => new THREE.Vector3(p.x, p.y, zf)),
-    ...I.map(([x, y, h]) => { const p = W2(x, y); return new THREE.Vector3(p.x, p.y, zf + h * CAT_FACET); })
+    ...I.map(([x, y, h]) => {
+      const p = W2(x, y);
+      const z = zf + h * CAT_FACET;
+      return new THREE.Vector3(p.x, p.y, p.y < winBottom ? Math.min(z, zInFrame) : z);
+    })
   ];
   const R = [[4, 5, 6], [4, 6, 23], [6, 7, 23], [7, 16, 23], [7, 8, 16], [4, 23, 21], [4, 21, 3], [23, 16, 21],
     [16, 17, 21], [21, 17, 19], [3, 21, 19], [3, 19, 2], [2, 19, 1], [19, 17, 18], [19, 18, 1], [1, 18, 0]];
@@ -1755,7 +1773,7 @@ function makeLowPolyCat({ winW, winH, keyThick, bridgeMat }) {
   }
 
   // Eyes: hexagonal gems, low on the face, each with a white highlight triangle.
-  const eyeR = 0.16 * k;
+  const eyeR = CAT_EYE_RATIO * catW / 2;
   const eyeMat = new THREE.MeshStandardMaterial({ color: CAT_EYE, roughness: 0.22, metalness: 0.05, flatShading: true });
   const hiMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0 });
   for (const sx of [-1, 1]) {
@@ -1795,26 +1813,20 @@ function makeLowPolyCat({ winW, winH, keyThick, bridgeMat }) {
     ], lineMat, 'key-cat-mouth');
   }
 
-  // Clear bridges from each ear tip up into the frame.
-  const winTop = winH / 2;
-  for (const i of [5, 11]) {
-    const tip = off[i];
-    const y0 = tip.y - 0.006, y1 = winTop + 0.008;
-    const br = new THREE.Mesh(new THREE.BoxGeometry(CAT_BRIDGE_W, y1 - y0, keyThick), bridgeMat);
-    br.position.set(tip.x, (y0 + y1) / 2, 0);
-    br.name = 'key-cat-bridge';
-    group.add(br);
-  }
-
-  let maxY = -Infinity, minY = Infinity, maxX = -Infinity;
-  for (const p of off) { maxY = Math.max(maxY, p.y); minY = Math.min(minY, p.y); maxX = Math.max(maxX, Math.abs(p.x)); }
+  const s = bounds(off);
+  const f4 = v => +v.toFixed(4);
   const info = {
-    height: +(maxY - minY).toFixed(4), width: +(2 * maxX).toFixed(4),
-    fill: +((maxY - minY) / winH).toFixed(3),
-    gapTop: +(winH / 2 - maxY).toFixed(4), gapBottom: +(winH / 2 + minY).toFixed(4), gapSide: +(winW / 2 - maxX).toFixed(4),
-    thickness: +T.toFixed(4), keyThick: +keyThick.toFixed(4),
+    height: f4(s.y1 - s.y0), width: f4(s.x1 - s.x0),
+    heightOverWin: +((s.y1 - s.y0) / winH).toFixed(3), widthOverHeight: +((s.x1 - s.x0) / (s.y1 - s.y0)).toFixed(3),
+    centreFrac: +(((s.x0 + s.x1) / 2 + winW / 2) / winW).toFixed(3),
+    gapTop: f4(winH / 2 - s.y1), embed: f4(winBottom - s.y0),
+    gapLeft: f4(s.x0 + winW / 2), gapRight: f4(winW / 2 - s.x1),
+    eyeD: f4(2 * eyeR), eyeOverWidth: +(2 * eyeR / (s.x1 - s.x0)).toFixed(3),
+    thickness: f4(T), keyThick: f4(keyThick),
+    bounds: { x0: f4(s.x0), x1: f4(s.x1), y0: f4(s.y0), y1: f4(s.y1) },   // window-centred metres
     tris: pos.length / 9
   };
+  if (info.gapTop < CAT_TOP_GAP_MIN) console.warn('[key-cat] ear tips closer than CAT_TOP_GAP_MIN to the window top', info.gapTop);
   return { group, info };
 }
 function buildKey() {
@@ -1890,12 +1902,26 @@ function buildKey() {
     const decals = makeKeyDecals({
       shape, sc, W, headH, xL, xR, notches, nDepth, nRad, botBar, winH, oldBevel, thick
     });
-    const cat = makeLowPolyCat({
-      winW: (winW - 2 * oldBevel) * sc, winH: (winH - 2 * oldBevel) * sc, keyThick: thick * sc,
-      bridgeMat: makeKeyAcrylic(KEY_ACRYLIC.thickness * sc)
-    });
+    // Visible window: the hole shrunk by oldBevel. Key body frame, metres, origin at the ring hole.
+    const edge = oldBevel * sc;
+    const win = {
+      left: (-winW / 2 - loopCx) * sc + edge, right: (winW / 2 - loopCx) * sc - edge,
+      bottom: (botBar - loopCy) * sc + edge, top: (botBar + winH - loopCy) * sc - edge,
+      thickness: thick * sc
+    };
+    win.w = win.right - win.left;
+    win.h = win.top - win.bottom;
+    for (const key in win) win[key] = +win[key].toFixed(4);
+    const cat = makeLowPolyCat({ winW: (winW - 2 * oldBevel) * sc, winH: (winH - 2 * oldBevel) * sc, keyThick: thick * sc });
     cat.group.scale.setScalar(1 / sc);                   // built in world metres
     cat.group.position.set(0, winCy, 0);
+    // Room between the cat and the inner edge of the red head outline (window-centred metres).
+    const band = KEY_OUTLINE_INSET + KEY_OUTLINE_STROKE;
+    const cb = cat.info.bounds;
+    const outlineClear = +Math.min(
+      cb.y0 - (-winCy * sc - edge + band),
+      cb.x0 - (-W / 2 * sc - edge + band)
+    ).toFixed(4);
     const inner = new THREE.Group();
     inner.add(body, cat.group, ...decals);
     inner.scale.setScalar(sc);
@@ -1904,9 +1930,11 @@ function buildKey() {
     root.add(inner);
     root.userData.restyle = {
       sc, bevel: KEY_BEVEL, thickness: +(thick * sc).toFixed(4),
-      window: { w: +((winW - 2 * oldBevel) * sc).toFixed(4), h: +((winH - 2 * oldBevel) * sc).toFixed(4) },
-      cat: cat.info
+      window: win,
+      cat: { ...cat.info, outlineClear }
     };
+    console.log('[key-cat] window', win);
+    console.log('[key-cat] cat', root.userData.restyle.cat);
     const bars = [
       { w: frame, h: winH, cx: -W / 2 + frame / 2, cy: winCy },
       { w: frame, h: winH, cx: W / 2 - frame / 2, cy: winCy },
@@ -2570,6 +2598,7 @@ function spawnFigurine(c, att) {
 
   const body = dyn(0, 0, 0, CFG.charmDamp);
   if (body.enableCcd) body.enableCcd(true);
+  if (body.setSoftCcdPrediction) body.setSoftCcdPrediction(FIG_SOFT_CCD);
   const hullDesc = (pts, density) => RAPIER.ColliderDesc.roundConvexHull(new Float32Array(pts), FIG_MARGIN)
     .setDensity(density).setFriction(0.4).setRestitution(CFG.restitution).setCollisionGroups(G_FIG);
   const probe = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
@@ -2832,8 +2861,8 @@ function keepFigureFacing() {
   const k = CFG.ringFacing * STEP * FIG_FACING_GAIN;
   const past = (v, deg) => { const lim = THREE.MathUtils.degToRad(deg); return Math.abs(v) > lim ? v - Math.sign(v) * lim : 0; };
   p.body.setAngvel({
-    x: w.x * 0.85 - _eu.x * k,
-    y: w.y * 0.85 - (_eu.y + 2 * past(_eu.y, FIG_YAW_LIMIT)) * k,
+    x: w.x * 0.85 - _eu.x * k * FIG_PITCH_SHARE,
+    y: w.y * 0.85 - (_eu.y + FIG_YAW_PAST_GAIN * past(_eu.y, FIG_YAW_LIMIT)) * k,
     z: w.z - past(_eu.z, FIG_ROLL_LIMIT) * k
   }, true);
 }
