@@ -801,40 +801,50 @@ function buildEgg() {
 }
 
 /* ------------------------------------------------------------------ *
- * 4b. FIGURINE. Chibi girl holding her sketchbook, traced from Elaine's drawing.
- *     Outlines are in the drawing's pixel space (y down); figPt maps them so
- *     hair top to shoe bottom is FIG_HEIGHT. Figure origin: between the shoes on
- *     the ground line, +Y up, face toward +Z. The whole figure is one rigid body.
+ * 4b. FIGURINE. Chibi girl holding her sketchbook, built from the outlines
+ *     traced off Elaine's drawing (assets/figure_shapes.json), points used as-is.
+ *     Trace units: x centred on the head, y up; figShape scales them so hair top to
+ *     the outline under the shoes is FIG_HEIGHT. Figure origin: on the ground line
+ *     under the head centre, +Y up, face toward +Z. The whole figure is one rigid body.
  * ------------------------------------------------------------------ */
+const FIG_SHAPES_URL = 'assets/figure_shapes.json';
 const FIG_OLD_SKETCHBOOK_H = 0.484;          // cover height of the sketchbook charm this replaces
 const FIG_HEIGHT = FIG_OLD_SKETCHBOOK_H * 1.2;
-const FIG_DEPTH = 0.065;                     // head depth; the other parts are ratios of it
-const FIG_DEPTH_RATIO = { head: 1, torso: 0.8, arm: 0.6, leg: 0.6, shoe: 0.7, hair: 1.1, book: 0.5 };
+const FIG_DEPTH = 0.065;                     // hair plate depth; the layers below are fractions of it
+// Layer z ranges in FIG_DEPTH units, hair plate = 0 to 1 (re-centred on z = 0 when built).
+const FIG_Z = {
+  hair: [0, 1],
+  head: [0.35 - 0.55 / 2, 0.35 + 0.55 / 2],  // face sits back inside the hair frame
+  body: [0.5 - 0.7 / 2, 0.5 + 0.7 / 2],
+  book: [0.78, 0.78 + 0.45],                 // back sinks a little into the hand, rest stands in front of it
+  hoop: [0.5 - 0.2 / 2, 0.5 + 0.2 / 2]
+};
+const FIG_EYE_DEPTH = 0.1;                   // × FIG_DEPTH
+const FIG_EYE_PROUD = 0.005;                 // eye front, past the face front
+const FIG_HIGHLIGHT = { size: 0.25, at: [0.12, -0.15], proud: 0.004 }; // size × eye width; at: offset from the eye's box centre, × its width/height
+const FIG_NOSE = { depth: 0.006, proud: 0.004 };
+const FIG_LINE = { depth: 0.006, proud: 0.002 };
+const FIG_PAGE = { count: 3, inset: 0.004, width: 0.0022, gap: 0.0018, proud: 0.0015 }; // white page lines on the book's front face
+const FIG_PAGE_EDGE = [11, 12, 13, 14];      // bookmask point indices: its lower-left and bottom edges
+const FIG_HEAD_INSET = 0.0015;               // face plate sits this far inside the hair's side walls, so they don't flicker
+const FIG_HAIR_OUTER = [53, 9];              // hair point run (wrapping): right shoulder tip, over the top, left shoulder tip; the face plate is trimmed to it
+// Torso: the trace's torso contour is the image frame, so the body outline is assembled from traced
+// points around it: [part, contour, point]. Stroke inner edges, collar top, hair edge at the shoulders.
+const FIG_TORSO_TRACE = [
+  ['lines', 3, 39], ['lines', 0, 95], ['lines', 0, 94], ['lines', 0, 93], ['lines', 0, 92], ['lines', 0, 91],
+  ['lines', 4, 20], ['lines', 4, 19], ['lines', 4, 18], ['lines', 4, 17], ['lines', 4, 16], ['lines', 4, 15],
+  ['armR', 0, 0], ['armR', 0, 5], ['hair', 0, 53], ['hair', 0, 52],
+  ['lines', 5, 1], ['lines', 5, 2], ['lines', 5, 3], ['lines', 5, 4], ['lines', 5, 5], ['lines', 5, 6], ['lines', 5, 7],
+  ['lines', 5, 8], ['lines', 5, 9], ['lines', 5, 10], ['lines', 5, 11], ['lines', 5, 12],
+  ['lines', 6, 5], ['lines', 6, 6], ['lines', 6, 0], ['hair', 0, 10], ['hair', 0, 9], ['armL', 0, 0], ['armL', 0, 9],
+  ['lines', 3, 46], ['lines', 3, 45], ['lines', 3, 44], ['lines', 3, 43], ['lines', 3, 42], ['lines', 3, 41], ['lines', 3, 40]
+];
 const FIG_BLUE = 0x2457dc;
 const FIG_WHITE = 0xf6f3ee;
 const FIG_ROUGHNESS = 0.5;
 const FIG_WHITE_CLEARCOAT = 0.3;
 const FIG_ENV = { blue: 0.5, white: 1 };     // room reflections wash the blue toward periwinkle at full strength
-const FIG_BEVEL = 0.006;                     // bevelSize and bevelThickness; thin or tiny parts clamp it
-const FIG_HAIR_BACK_INSET = 0.003;           // bob front sits this far behind the face front
-const FIG_HAIR_PROUD = 0.006;                // cap and side strands, in front of the face
-const FIG_FRINGE_PROUD = 0.01;
-const FIG_EYE_DEPTH = 0.008;
-const FIG_EYE_PROUD = 0.006;
-const FIG_HIGHLIGHT_PROUD = 0.002;
-const FIG_NOSE_PROUD = 0.004;
-const OUTLINE_DETAIL = true;
-const FIG_OUTLINE_STROKE = 0.004;
-const FIG_OUTLINE_PROUD = 0.002;
-const FIG_SHOE_FORWARD = 0.05;               // × FIG_DEPTH, toes ahead of the legs
-const FIG_BOOK_LONG = 0.205;                 // × FIG_HEIGHT
-const FIG_BOOK_SHORT = 0.13;                 // × FIG_HEIGHT
-const FIG_BOOK_TILT = 35;                    // degrees, top leaning away from her body
-const FIG_BOOK_CORNER = 0.01;
-const FIG_BOOK_Z = [-0.3, 0.2];              // × FIG_DEPTH; front stays behind the hand that overlaps its corner
-const FIG_PAGE = { count: 3, thick: 0.004, gap: 0.0015, out: 0.002, len: 0.86 };
-const FIG_SPINE = { width: 0.004, inset: 0.012, len: 0.86 };
-const FIG_LOOP = { tube: 0.008, r: 0.022, sink: 0.008, tubeSegs: 6, radialSegs: 12 }; // sink: centerline dip into the hair
+const FIG_BEVEL = 0.004;                     // bevelSize and bevelThickness; thin strokes clamp it
 const FIG_SPLIT = { centerR: 0.06, wireR: 0.008, yaw: 35, caps: 12 };
 const FIG_MASS = 3 * (8 * 0.21 * 0.23 * 0.045);  // old sketchbook charm mass
 const FIG_DENSITY = 130;                     // starting density; rescaled so the total is FIG_MASS
@@ -845,80 +855,95 @@ const FIG_ROLL_LIMIT = 8;
 const FIG_FACING_GAIN = 6;
 const FIG_YAW_PAST_GAIN = 8;                 // extra yaw pull for the part past FIG_YAW_LIMIT
 const FIG_PITCH_SHARE = 8;                   // pitch pull, as a share of the yaw pull: holds her upright against the depth-lane pull
-const FIG_PX = { cx: 497, top: 166, foot: 617 };   // drawing pixels: center line, hair top, shoe bottom
-const FIG_OUTLINES = {
-  hairBack: [[452,166],[546,166],[598,186],[628,222],[642,290],[642,396],[622,432],[600,400],[586,362],[412,362],[412,394],[376,424],[362,404],[354,290],[366,222],[396,186]],
-  cap: [[453,167],[545,167],[597,187],[626,223],[640,268],[612,276],[568,259],[530,252],[496,240],[462,227],[420,248],[382,272],[358,262],[367,223],[397,187]],
-  strandL: [[358,250],[388,262],[388,326],[414,356],[414,394],[376,424],[363,404],[355,300]],
-  strandR: [[606,268],[640,262],[641,396],[622,431],[600,400],[586,360],[596,338],[607,322]],
-  face: [[382,270],[430,240],[462,224],[540,242],[606,262],[612,290],[610,322],[598,338],[575,350],[522,364],[470,364],[420,350],[394,334],[382,318]],
-  fringe: [[468,229],[497,242],[508,253],[528,261],[566,265],[592,273],[574,284],[550,281],[524,275],[507,269],[495,262],[483,248]],
-  torso: [[452,345],[542,345],[566,394],[575,430],[578,466],[572,494],[558,516],[526,527],[468,527],[436,516],[420,492],[417,460],[421,428],[430,394]],
-  armL: [[436,424],[416,430],[402,452],[386,447],[369,445],[353,451],[346,467],[353,483],[369,489],[385,484],[398,477],[420,481],[432,470]],  // forearm raised, round hand at hip height
-  armR: [[566,408],[602,408],[620,420],[626,442],[618,462],[608,480],[602,494],[590,500],[578,495],[573,482],[572,462],[566,440]],          // hangs, hand at the bottom
-  legL: [[440,518],[482,518],[489,525],[489,588],[483,594],[439,594],[433,588],[433,525]],
-  legR: [[506,518],[550,518],[557,525],[557,588],[551,594],[505,594],[499,588],[499,525]],
-  shoeL: [[452,584],[478,584],[486,590],[486,610],[478,617],[440,617],[428,612],[426,602],[432,592],[442,586]],
-  shoeR: [[516,584],[542,584],[552,586],[562,592],[566,602],[564,612],[552,617],[514,617],[506,610],[506,590]],
-  collar: [[446,382],[480,377],[497,391],[514,377],[548,382]]
-};
-const FIG_EYE_L = { c: [432, 306], r: 29 };
-const FIG_EYE_R = { c: [557, 308], r: 29 };
-const FIG_HIGHLIGHT = { from: -12, to: 48, mid: 18, outer: 0.82, inner: 0.45 }; // degrees clockwise from 3 o'clock; radii × eye r
-const FIG_NOSE = { c: [500, 336], r: 5 };
-const FIG_BOOK_AT = [592, 490];              // bottom-left book corner, under her right hand
-const FIG_CHIN_PX = 360;                     // for the proportion report
 
-const FIG_S = FIG_HEIGHT / (FIG_PX.foot - FIG_PX.top);
-const figPt = ([px, py]) => new THREE.Vector2((px - FIG_PX.cx) * FIG_S, (FIG_PX.foot - py) * FIG_S);
-function figNgon([cx, cy], r, n, rot = 0) {
-  const pts = [];
-  for (let i = 0; i < n; i++) {
-    const a = rot + (i / n) * Math.PI * 2;
-    pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
-  }
-  return pts;
+let figShapes = null;
+async function loadFigureShapes() {
+  const r = await fetch(FIG_SHAPES_URL);
+  if (!r.ok) throw new Error(`figurine: ${FIG_SHAPES_URL} ${r.status}`);
+  return r.json();
 }
 function figArea(pts) {
   let a = 0;
   for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p.x * q.y - q.x * p.y; }
   return a / 2;
 }
-function figThickness(pts) {                 // 2·area/perimeter: the inradius for round parts, the width for thin bands
-  let per = 0;
-  for (let i = 0; i < pts.length; i++) per += pts[i].distanceTo(pts[(i + 1) % pts.length]);
-  return 2 * Math.abs(figArea(pts)) / per;
-}
-const figBevelSize = (pts) => Math.min(FIG_BEVEL, 0.3 * figThickness(pts));
-function figInset(pts, d) {
-  const n = pts.length, sgn = figArea(pts) > 0 ? 1 : -1;
-  return pts.map((p, i) => {
-    const e1 = p.clone().sub(pts[(i - 1 + n) % n]).normalize();
-    const e2 = pts[(i + 1) % n].clone().sub(p).normalize();
-    const n1 = new THREE.Vector2(-e1.y, e1.x).multiplyScalar(sgn);
-    const n2 = new THREE.Vector2(-e2.y, e2.x).multiplyScalar(sgn);
-    const m = n1.clone().add(n2);
-    if (m.lengthSq() < 1e-10) return p.clone().addScaledVector(n1, d);
-    m.normalize();
-    return p.clone().addScaledVector(m, d / Math.max(m.dot(n1), 0.3));
-  });
-}
-function figStrip(pts, width) {
-  const left = [], right = [];
-  for (let i = 0; i < pts.length; i++) {
-    const t = pts[Math.min(pts.length - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).normalize();
-    const nrm = new THREE.Vector2(-t.y, t.x).multiplyScalar(width / 2);
-    left.push(pts[i].clone().add(nrm));
-    right.push(pts[i].clone().sub(nrm));
+const figPerimeter = (pts) => pts.reduce((s, p, i) => s + p.distanceTo(pts[(i + 1) % pts.length]), 0);
+function figInside(p, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
   }
-  return left.concat(right.reverse());
+  return inside;
 }
-function figPrism(pts, z0, z1) {
-  const total = z1 - z0;
-  const bt = Math.min(FIG_BEVEL, total * 0.3);
-  const bs = figBevelSize(pts);
-  const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts), {
-    depth: total - 2 * bt, bevelEnabled: true, bevelThickness: bt, bevelSize: bs, bevelOffset: -bs,
+// Intersection of two simple polygons (Greiner–Hormann). Output vertices are input vertices or edge crossings.
+function figClip(subject, clip) {
+  const ring = (pts) => {
+    const nodes = pts.map(p => ({ x: p.x, y: p.y, inter: false, entry: false, visited: false, neighbor: null, alpha: 0 }));
+    nodes.forEach((n, i) => { n.next = nodes[(i + 1) % nodes.length]; n.prev = nodes[(i - 1 + nodes.length) % nodes.length]; });
+    return nodes;
+  };
+  const S = ring(subject), C = ring(clip);
+  const insert = (node, start, end) => {
+    let at = start.next;
+    while (at !== end && at.inter && at.alpha < node.alpha) at = at.next;
+    node.next = at; node.prev = at.prev; at.prev.next = node; at.prev = node;
+  };
+  let crossings = 0;
+  for (const s0 of S) {
+    const s1 = S[(S.indexOf(s0) + 1) % S.length];
+    for (const c0 of C) {
+      const c1 = C[(C.indexOf(c0) + 1) % C.length];
+      const d = (s1.x - s0.x) * (c1.y - c0.y) - (s1.y - s0.y) * (c1.x - c0.x);
+      if (Math.abs(d) < 1e-14) continue;
+      const a = ((c0.x - s0.x) * (c1.y - c0.y) - (c0.y - s0.y) * (c1.x - c0.x)) / d;
+      const b = ((c0.x - s0.x) * (s1.y - s0.y) - (c0.y - s0.y) * (s1.x - s0.x)) / d;
+      if (a <= 0 || a >= 1 || b <= 0 || b >= 1) continue;
+      const x = s0.x + a * (s1.x - s0.x), y = s0.y + a * (s1.y - s0.y);
+      const ns = { x, y, inter: true, entry: false, visited: false, alpha: a };
+      const nc = { x, y, inter: true, entry: false, visited: false, alpha: b };
+      ns.neighbor = nc; nc.neighbor = ns;
+      insert(ns, s0, s1); insert(nc, c0, c1);
+      crossings++;
+    }
+  }
+  const V2 = (n) => new THREE.Vector2(n.x, n.y);
+  if (!crossings) {
+    if (figInside(V2(S[0]), clip)) return [subject];
+    if (figInside(V2(C[0]), subject)) return [clip];
+    return [];
+  }
+  const mark = (first, other) => {
+    let entry = !figInside(V2(first), other), n = first;
+    do { if (n.inter) { n.entry = entry; entry = !entry; } n = n.next; } while (n !== first);
+  };
+  mark(S[0], clip); mark(C[0], subject);
+  const out = [];
+  for (let start = S[0].next; start !== S[0]; start = start.next) {
+    if (!start.inter || start.visited) continue;
+    const poly = [V2(start)];
+    let cur = start;
+    for (let guard = 0; guard < 10000; guard++) {
+      cur.visited = cur.neighbor.visited = true;
+      const forward = cur.entry;
+      do { cur = forward ? cur.next : cur.prev; poly.push(V2(cur)); } while (!cur.inter);
+      if (cur === start || cur.neighbor === start) { poly.pop(); break; }
+      cur = cur.neighbor;
+    }
+    out.push(poly);
+  }
+  return out;
+}
+// One extrusion per shape. The traced outline is the widest section (bevel cut inward), so the
+// silhouette is exactly the trace. Bevel shrinks on thin strokes, where 2·area/perimeter is their width.
+function figExtrude(shape, z0, z1, inset = 0) {
+  const outer = shape.getPoints(1), holes = shape.holes.map(h => h.getPoints(1));
+  const area = Math.abs(figArea(outer)) - holes.reduce((s, h) => s + Math.abs(figArea(h)), 0);
+  const per = figPerimeter(outer) + holes.reduce((s, h) => s + figPerimeter(h), 0);
+  const bs = Math.min(FIG_BEVEL, 0.3 * 2 * area / per);
+  const bt = Math.min(FIG_BEVEL, (z1 - z0) * 0.3);
+  const g = new THREE.ExtrudeGeometry(shape, {
+    depth: z1 - z0 - 2 * bt, bevelEnabled: true, bevelThickness: bt, bevelSize: bs, bevelOffset: -bs - inset,
     bevelSegments: 1, curveSegments: 1
   });
   g.translate(0, 0, z0 + bt);
@@ -926,133 +951,138 @@ function figPrism(pts, z0, z1) {
   flat.computeVertexNormals();
   return flat;
 }
-function figSlab(pts, z0, z1) {              // flat detail plate, no bevel
-  const g = new THREE.ExtrudeGeometry(pts instanceof THREE.Shape ? pts : new THREE.Shape(pts), { depth: z1 - z0, bevelEnabled: false, curveSegments: 1 });
-  g.translate(0, 0, z0);
-  const flat = g.index ? g.toNonIndexed() : g;
-  flat.computeVertexNormals();
-  return flat;
-}
-function figOutlineRing(pts, zFront) {       // blue stroke just inside the bevel, on the flat front face
-  const inset = figBevelSize(pts);
-  const shape = new THREE.Shape(figInset(pts, inset));
-  shape.holes.push(new THREE.Path(figInset(pts, inset + FIG_OUTLINE_STROKE)));
-  return figSlab(shape, zFront - 0.001, zFront + FIG_OUTLINE_PROUD);
-}
 
 function buildFigurine() {
-  const D = FIG_DEPTH, R = FIG_DEPTH_RATIO, front = D / 2;
+  const D = FIG_DEPTH, parts = figShapes.parts;
+  const all = Object.entries(parts).filter(([k]) => k !== 'torso' && k !== 'hoop').flatMap(([, cs]) => cs.flatMap(c => c.pts));
+  const yFoot = Math.min(...all.map(p => p[1]));
+  const yTop = Math.max(...parts.hair[0].pts.map(p => p[1]), ...parts.head_white[0].pts.map(p => p[1]));
+  const k = FIG_HEIGHT / (yTop - yFoot);
+  const V = ([x, y]) => new THREE.Vector2(x * k, (y - yFoot) * k);
+  const Z = (u) => (u - 0.5) * D;                    // FIG_Z units -> body z, hair plate centred on 0
+  const shapesOf = (name) => {
+    const out = [];
+    for (const c of parts[name]) {
+      const pts = c.pts.map(V);
+      if (c.hole) out[out.length - 1].holes.push(new THREE.Path(pts));
+      else out.push(new THREE.Shape(pts));
+    }
+    return out;
+  };
+  const tracePt = ([name, ci, pi]) => {
+    const p = parts[name] && parts[name][ci] && parts[name][ci].pts[pi];
+    if (!p) throw new Error(`figurine torso: no traced point ${name}[${ci}][${pi}]`);
+    return V(p);
+  };
+  const torsoShape = new THREE.Shape(FIG_TORSO_TRACE.map(tracePt));
+
   // envMap set explicitly: with only scene.environment, three ignores envMapIntensity.
   const blue = new THREE.MeshStandardMaterial({ color: FIG_BLUE, roughness: FIG_ROUGHNESS, metalness: 0, flatShading: true, envMap: scene.environment, envMapIntensity: FIG_ENV.blue });
   const white = new THREE.MeshPhysicalMaterial({ color: FIG_WHITE, roughness: FIG_ROUGHNESS, metalness: 0, clearcoat: FIG_WHITE_CLEARCOAT, flatShading: true, envMap: scene.environment, envMapIntensity: FIG_ENV.white });
   const group = new THREE.Group();
   group.name = 'figurine';
-  const P = (k) => FIG_OUTLINES[k].map(figPt);
   const add = (geo, mat, name, parent = group) => { const m = new THREE.Mesh(geo, mat); m.name = name; parent.add(m); return m; };
-  const span = (ratio, shift = 0) => [(-ratio / 2 + shift) * D, (ratio / 2 + shift) * D];
+  const layer = (name, shapes, [z0, z1], mat) => shapes.forEach((s, i) => add(figExtrude(s, z0, z1), mat, `fig-${name}${shapes.length > 1 ? i : ''}`));
 
-  // Head: bob behind, face, hair cap and side strands in front, fringe in front of those.
-  const hairBackZ = [front - FIG_HAIR_BACK_INSET - R.hair * D, front - FIG_HAIR_BACK_INSET];
-  add(figPrism(P('hairBack'), ...hairBackZ), blue, 'fig-hair-back');
-  add(figPrism(P('face'), -front, front), white, 'fig-face');
-  for (const k of ['cap', 'strandL', 'strandR']) add(figPrism(P(k), front - 0.3 * D, front + FIG_HAIR_PROUD), blue, `fig-hair-${k}`);
-  add(figPrism(P('fringe'), front - 0.2 * D, front + FIG_FRINGE_PROUD), blue, 'fig-fringe');
-  const eyeZ = [front + FIG_EYE_PROUD - FIG_EYE_DEPTH, front + FIG_EYE_PROUD];
-  for (const [eye, side] of [[FIG_EYE_L, 'L'], [FIG_EYE_R, 'R']]) {
-    add(figPrism(figNgon(eye.c, eye.r, 8, Math.PI / 8).map(figPt), ...eyeZ), blue, `fig-eye-${side}`);
-    const at = (deg, k) => {
-      const a = THREE.MathUtils.degToRad(deg);
-      return figPt([eye.c[0] + Math.cos(a) * eye.r * k, eye.c[1] + Math.sin(a) * eye.r * k]);
-    };
-    const tri = [at(FIG_HIGHLIGHT.from, FIG_HIGHLIGHT.outer), at(FIG_HIGHLIGHT.to, FIG_HIGHLIGHT.outer), at(FIG_HIGHLIGHT.mid, FIG_HIGHLIGHT.inner)];
-    add(figPrism(tri, eyeZ[1] - 0.002, eyeZ[1] + FIG_HIGHLIGHT_PROUD), white, `fig-eye-highlight-${side}`);
-  }
-  add(figPrism(figNgon(FIG_NOSE.c, FIG_NOSE.r, 5, -Math.PI / 2).map(figPt), front - 0.002, front + FIG_NOSE_PROUD), blue, 'fig-nose');
+  const zHair = FIG_Z.hair.map(Z), zHead = FIG_Z.head.map(Z), zBody = FIG_Z.body.map(Z), zBook = FIG_Z.book.map(Z), zHoop = FIG_Z.hoop.map(Z);
+  layer('hair', shapesOf('hair'), zHair, blue);
+  // The traced face plate reaches past the hair's outer edge in places; trimmed to it, so it never shows at the sides.
+  const hairPts = parts.hair[0].pts, [o0, o1] = FIG_HAIR_OUTER;
+  const hairOuter = [...hairPts.slice(o0), ...hairPts.slice(0, o1 + 1)].map(V);
+  const headPts = parts.head_white[0].pts.map(V);
+  const headPieces = figClip(headPts, hairOuter).filter(p => p.length >= 3);
+  headPieces.forEach((p, i) => add(figExtrude(new THREE.Shape(p), ...zHead, FIG_HEAD_INSET), white, `fig-head${headPieces.length > 1 ? i : ''}`));
+  const headTrim = { pieces: headPieces.length, areaKept: +(headPieces.reduce((s, p) => s + Math.abs(figArea(p)), 0) / Math.abs(figArea(headPts))).toFixed(4) };
+  layer('neck', shapesOf('neck'), zHead, white);
+  layer('torso', [torsoShape], zBody, white);
+  for (const name of ['armL', 'armR', 'leg0', 'leg1', 'shoe0', 'shoe1']) layer(name, shapesOf(name), zBody, white);
 
-  // Body. Each part is its own prism; its outline stroke sits on its flat front face.
-  const body = [
-    ['torso', P('torso'), span(R.torso)],
-    ['armL', P('armL'), span(R.arm)], ['armR', P('armR'), span(R.arm)],
-    ['legL', P('legL'), span(R.leg)], ['legR', P('legR'), span(R.leg)],
-    ['shoeL', P('shoeL'), span(R.shoe, FIG_SHOE_FORWARD)], ['shoeR', P('shoeR'), span(R.shoe, FIG_SHOE_FORWARD)]
-  ];
-  for (const [name, pts, [z0, z1]] of body) {
-    add(figPrism(pts, z0, z1), white, `fig-${name}`);
-    if (OUTLINE_DETAIL) add(figOutlineRing(pts, z1), blue, `fig-${name}-outline`);
+  const faceFront = zHead[1];
+  const eyeZ = [faceFront + FIG_EYE_PROUD - FIG_EYE_DEPTH * D, faceFront + FIG_EYE_PROUD];
+  const highlights = [];
+  for (const name of ['eye0', 'eye1']) {
+    const [eye] = shapesOf(name);
+    add(figExtrude(eye, ...eyeZ), blue, `fig-${name}`);
+    const pts = eye.getPoints(1);
+    const box = new THREE.Box2().setFromPoints(pts);
+    const w = box.max.x - box.min.x, h = box.max.y - box.min.y, s = FIG_HIGHLIGHT.size * w;
+    const c = box.getCenter(new THREE.Vector2()).add(new THREE.Vector2(FIG_HIGHLIGHT.at[0] * w, FIG_HIGHLIGHT.at[1] * h));
+    const tri = [[-0.5, 0.3], [0.5, 0.45], [-0.05, -0.5]].map(([u, v]) => new THREE.Vector2(c.x + u * s, c.y + v * s));
+    highlights.push({ eye: name, inside: tri.every(p => figInside(p, pts)) });
+    add(figExtrude(new THREE.Shape(tri), eyeZ[1] - 0.002, eyeZ[1] + FIG_HIGHLIGHT.proud), white, `fig-${name}-highlight`);
   }
-  if (OUTLINE_DETAIL) {
-    const torsoFront = R.torso * D / 2;
-    add(figSlab(figStrip(P('collar'), FIG_OUTLINE_STROKE), torsoFront - 0.001, torsoFront + FIG_OUTLINE_PROUD), blue, 'fig-collar');
-  }
+  layer('nose', shapesOf('face_details'), [faceFront + FIG_NOSE.proud - FIG_NOSE.depth, faceFront + FIG_NOSE.proud], blue);
+  const bodyFront = zBody[1];
+  layer('line', shapesOf('lines'), [bodyFront + FIG_LINE.proud - FIG_LINE.depth, bodyFront + FIG_LINE.proud], blue);
 
-  // Sketchbook in her right hand. Local origin is its bottom-left corner.
-  const tilt = THREE.MathUtils.degToRad(FIG_BOOK_TILT);
-  const bw = FIG_BOOK_SHORT * FIG_HEIGHT, bl = FIG_BOOK_LONG * FIG_HEIGHT, rc = FIG_BOOK_CORNER;
-  const bookPts = [];
-  for (const [cx, cy, a0] of [[bw - rc, rc, -90], [bw - rc, bl - rc, 0], [rc, bl - rc, 90], [rc, rc, 180]]) {
-    for (let k = 0; k < 3; k++) {
-      const a = THREE.MathUtils.degToRad(a0 + k * 45);
-      bookPts.push(new THREE.Vector2(cx + Math.cos(a) * rc, cy + Math.sin(a) * rc));
-    }
-  }
-  const [bz0, bz1] = FIG_BOOK_Z.map(v => v * D);
-  const book = new THREE.Group();
-  book.name = 'fig-book';
-  book.position.set(...figPt(FIG_BOOK_AT).toArray(), 0);
-  book.rotation.z = -tilt;
-  group.add(book);
-  add(figPrism(bookPts, bz0, bz1), blue, 'fig-book-cover', book);
-  const spine = add(new THREE.BoxGeometry(FIG_SPINE.width, bl * FIG_SPINE.len, FIG_OUTLINE_PROUD + 0.001), white, 'fig-book-spine', book);
-  spine.position.set(FIG_SPINE.inset + FIG_SPINE.width / 2, bl / 2, bz1 + (FIG_OUTLINE_PROUD - 0.001) / 2);
-  const bookBt = Math.min(FIG_BEVEL, (bz1 - bz0) * 0.3);
-  const stack = FIG_PAGE.count * FIG_PAGE.thick + (FIG_PAGE.count - 1) * FIG_PAGE.gap;
-  const wallMid = (bz0 + bz1) / 2;
+  // Sketchbook, with three white page lines running in from its lower-left and bottom edges.
+  const [book] = shapesOf('bookmask');
+  add(figExtrude(book, ...zBook), blue, 'fig-book');
+  const bookPts = book.getPoints(1);
+  const bookC = bookPts.reduce((a, p) => a.add(p), new THREE.Vector2()).multiplyScalar(1 / bookPts.length);
+  const edge = FIG_PAGE_EDGE.map(i => V(parts.bookmask[0].pts[i]));
+  const inward = (a, b) => {
+    const t = b.clone().sub(a).normalize(), nrm = new THREE.Vector2(-t.y, t.x);
+    return nrm.dot(bookC.clone().sub(a)) < 0 ? nrm.negate() : nrm;
+  };
+  const offsetEdge = (d) => {                        // the edge polyline moved d inward, mitred, ends pulled in by d
+    const pts = edge.map((p, i) => {
+      const nA = i > 0 ? inward(edge[i - 1], p) : null, nB = i < edge.length - 1 ? inward(p, edge[i + 1]) : null;
+      if (!nA || !nB) return p.clone().addScaledVector(nA || nB, d);
+      const m = nA.clone().add(nB).normalize();
+      return p.clone().addScaledVector(m, d / Math.max(m.dot(nA), 0.3));
+    });
+    const n = pts.length;
+    pts[0].addScaledVector(edge[1].clone().sub(edge[0]).normalize(), d);
+    pts[n - 1].addScaledVector(edge[n - 2].clone().sub(edge[n - 1]).normalize(), d);
+    return pts;
+  };
+  const pageZ = [zBook[1] - 0.001, zBook[1] + FIG_PAGE.proud];
   for (let i = 0; i < FIG_PAGE.count; i++) {
-    const embed = FIG_BEVEL;
-    const page = add(new THREE.BoxGeometry(embed + FIG_PAGE.out, bl * FIG_PAGE.len, FIG_PAGE.thick), white, `fig-book-page${i}`, book);
-    page.position.set(bw + (FIG_PAGE.out - embed) / 2, bl / 2, wallMid - stack / 2 + FIG_PAGE.thick / 2 + i * (FIG_PAGE.thick + FIG_PAGE.gap));
-  }
-  book.updateMatrix();
-  const bookWorld = bookPts.concat([new THREE.Vector2(bw + FIG_PAGE.out, 0), new THREE.Vector2(bw + FIG_PAGE.out, bl)])
-    .map(p => { const v = new THREE.Vector3(p.x, p.y, 0).applyMatrix4(book.matrix); return new THREE.Vector2(v.x, v.y); });
-
-  // Hang loop. spawnFigurine moves it over the center of mass.
-  const loop = add(new THREE.TorusGeometry(FIG_LOOP.r, FIG_LOOP.tube, FIG_LOOP.tubeSegs, FIG_LOOP.radialSegs), blue, 'fig-loop');
-  const loopY = FIG_HEIGHT + FIG_LOOP.r - FIG_LOOP.sink;
-  function setLoop(x, z) {
-    loop.position.set(x, loopY, z);
-    return { x, y: loopY, z };
+    const d = FIG_PAGE.inset + i * (FIG_PAGE.width + FIG_PAGE.gap);
+    const strip = new THREE.Shape([...offsetEdge(d), ...offsetEdge(d + FIG_PAGE.width).reverse()]);
+    const g = new THREE.ExtrudeGeometry(strip, { depth: pageZ[1] - pageZ[0], bevelEnabled: false, curveSegments: 1 });
+    g.translate(0, 0, pageZ[0]);
+    const flat = g.index ? g.toNonIndexed() : g;
+    flat.computeVertexNormals();
+    add(flat, white, `fig-book-page${i}`);
   }
 
-  // Six convex hulls: head and hair, torso, each arm with its hand, legs with shoes, sketchbook.
-  const prism = (ptsList, z0, z1) => {
+  // Hang hoop. spawnFigurine slides it sideways so the hole sits over the center of mass.
+  const [hoopShape] = shapesOf('hoop');
+  const hoop = add(figExtrude(hoopShape, ...zHoop), blue, 'fig-hoop');
+  const holeBox = new THREE.Box2().setFromPoints(hoopShape.holes[0].getPoints(1));
+  const holeC = holeBox.getCenter(new THREE.Vector2());
+  const holeSize = holeBox.getSize(new THREE.Vector2());
+  function centerHoopOver(x) {
+    hoop.position.x = x - holeC.x;
+    return { x, y: holeC.y, z: (zHoop[0] + zHoop[1]) / 2, shift: hoop.position.x };
+  }
+
+  // Four convex hulls: hair with the head, torso with both arms, legs with shoes, sketchbook.
+  const prism = (shapes, [z0, z1]) => {
     const out = [];
-    for (const pts of ptsList) for (const p of pts) out.push(p.x, p.y, z0, p.x, p.y, z1);
+    for (const s of shapes) for (const p of s.getPoints(1)) out.push(p.x, p.y, z0, p.x, p.y, z1);
     return out;
   };
-  const shoeZ = span(R.shoe, FIG_SHOE_FORWARD);
   const hulls = [
-    prism([P('hairBack')], hairBackZ[0], front + FIG_FRINGE_PROUD),
-    prism([P('torso')], ...span(R.torso)),
-    prism([P('armL')], ...span(R.arm)),
-    prism([P('armR')], ...span(R.arm)),
-    prism([P('legL'), P('legR'), P('shoeL'), P('shoeR')], Math.min(span(R.leg)[0], shoeZ[0]), Math.max(span(R.leg)[1], shoeZ[1])),
-    prism([bookWorld], bz0, bz1)
+    prism([...shapesOf('hair'), ...shapesOf('head_white'), ...shapesOf('neck')], zHair),
+    prism([torsoShape, ...shapesOf('armL'), ...shapesOf('armR')], zBody),
+    prism(['leg0', 'leg1', 'shoe0', 'shoe1'].flatMap(shapesOf), zBody),
+    prism([book], zBook)
   ];
 
-  const box = new THREE.Box3().setFromObject(group);
-  const size = box.getSize(new THREE.Vector3());
-  const headFrac = (FIG_CHIN_PX - FIG_PX.top) / (FIG_PX.foot - FIG_PX.top);
-  const torsoBottom = Math.max(...FIG_OUTLINES.torso.map(p => p[1]));
-  const torsoFrac = (torsoBottom - FIG_CHIN_PX) / (FIG_PX.foot - FIG_PX.top);
-  const verts = Object.fromEntries(Object.entries(FIG_OUTLINES).filter(([k]) => k !== 'collar').map(([k, v]) => [k, v.length]));
+  const size = new THREE.Box3().setFromObject(group).getSize(new THREE.Vector3());
   group.userData.layout = {
-    height: +FIG_HEIGHT.toFixed(4), width: +size.x.toFixed(4), widthOverHeight: +(size.x / FIG_HEIGHT).toFixed(3),
-    headTorsoLegs: [headFrac, torsoFrac, 1 - headFrac - torsoFrac].map(v => +(v * 100).toFixed(1)),
-    bookVertical: +((bl * Math.cos(tilt) + bw * Math.sin(tilt)) / FIG_HEIGHT).toFixed(3),
-    verts
+    height: +FIG_HEIGHT.toFixed(4), width: +size.x.toFixed(4), depth: +size.z.toFixed(4), widthOverHeight: +(size.x / FIG_HEIGHT).toFixed(3),
+    trace: { yFoot, yTop, scale: +k.toFixed(5) },
+    contours: Object.fromEntries(Object.entries(parts).map(([n, cs]) => [n, cs.map(c => (c.hole ? 'h' : 's') + c.pts.length).join(',')])),
+    torsoPoints: FIG_TORSO_TRACE.length,
+    headTrim,
+    hole: { w: +holeSize.x.toFixed(4), h: +holeSize.y.toFixed(4) },
+    highlights
   };
-  return { group, hulls, setLoop, loopY };
+  return { group, hulls, centerHoopOver };
 }
 
 /* ------------------------------------------------------------------ *
@@ -2628,8 +2658,9 @@ function spawnFigurine(c, att) {
   const density = FIG_DENSITY * FIG_MASS / massAtDensity;
   for (const h of fig.hulls) world.createCollider(hullDesc(h, density), body);
   const com = body.localCom();
-  const hole = fig.setLoop(com.x, com.z);                 // loop straight above the center of mass
-  const anchor = { x: hole.x, y: hole.y + (FIG_LOOP.r - FIG_LOOP.tube) - wireR, z: hole.z };
+  const hole = fig.centerHoopOver(com.x);                 // hoop hole straight above the center of mass
+  if (Math.abs(hole.z - com.z) > 0.01) console.warn('figurine: COM is', +(com.z - hole.z).toFixed(4), 'off the hoop in z');
+  const anchor = { x: hole.x, y: hole.y, z: hole.z };     // split ring's bottom wire through the hole centre
 
   // Lean the ring toward the figure's depth lane, then yaw its hole open toward the camera.
   const run = (yA - yB) + (anchor.y - com.y);
@@ -2680,6 +2711,7 @@ function spawnFigurine(c, att) {
     com: { x: r5(com.x), y: r5(com.y), z: r5(com.z) },
     loopHole: { x: r5(hole.x), y: r5(hole.y), z: r5(hole.z) },
     holeMinusCom: { x: r5(hole.x - com.x), z: r5(hole.z - com.z) },
+    hoopShift: r5(hole.shift),
     ringMass: r5(ring.mass()), ringToFigure: +(ring.mass() / body.mass()).toFixed(2),
     hulls: fig.hulls.length, ccd: !!(body.isCcdEnabled && body.isCcdEnabled()),
     split: { centerR, wireR, yA: r5(yA), yB, innerOverTube: +((centerR - wireR) / RING_TUBE).toFixed(2) },
@@ -2688,6 +2720,7 @@ function spawnFigurine(c, att) {
   console.log('figurine COM', JSON.stringify(figureMeta.com), 'loop hole', JSON.stringify(figureMeta.loopHole));
 }
 nameFont = await loadNameFont();
+figShapes = await loadFigureShapes();
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
   const att = { x: R * Math.sin(th), y: -R * Math.cos(th), z: 0 };       // exactly on the ring's centerline
