@@ -801,201 +801,256 @@ function buildEgg() {
 }
 
 /* ------------------------------------------------------------------ *
- * 4b. SKETCHBOOK. Ported from the standalone prototype.
- *     Group origin is the eyelet hole. Closed and rigid while it hangs.
- *     update(dt) only advances page springs — no camera, lights, or loop.
+ * 4b. FIGURINE. Chibi girl holding her sketchbook, traced from Elaine's drawing.
+ *     Outlines are in the drawing's pixel space (y down); figPt maps them so
+ *     hair top to shoe bottom is FIG_HEIGHT. Figure origin: between the shoes on
+ *     the ground line, +Y up, face toward +Z. The whole figure is one rigid body.
  * ------------------------------------------------------------------ */
-function buildSketchbook() {
-  const BOOK = {
-    w: .70, h: .95, t: .035,
-    leaves: 6,
-    gap: .011,
-    coverColor: '#1a52d4', paper: '#f5f0e6',
-    curl: .55,
-    k: 70, d: 11
-  };
-  const N = BOOK.leaves, W = BOOK.w, H = BOOK.h, T = BOOK.t, G = BOOK.gap;
-  const PW = W - .05, PH = H - .07, PX0 = .014;
-  const SEG = 18;
-  const EYE_RAISE = .036;
-  const smooth = x => x * x * (3 - 2 * x);
+const FIG_OLD_SKETCHBOOK_H = 0.484;          // cover height of the sketchbook charm this replaces
+const FIG_HEIGHT = FIG_OLD_SKETCHBOOK_H * 1.2;
+const FIG_DEPTH = 0.065;                     // head depth; the other parts are ratios of it
+const FIG_DEPTH_RATIO = { head: 1, torso: 0.8, arm: 0.6, leg: 0.6, shoe: 0.7, hair: 1.1, book: 0.5 };
+const FIG_BLUE = 0x2457dc;
+const FIG_WHITE = 0xf6f3ee;
+const FIG_ROUGHNESS = 0.5;
+const FIG_WHITE_CLEARCOAT = 0.3;
+const FIG_ENV = { blue: 0.5, white: 1 };     // room reflections wash the blue toward periwinkle at full strength
+const FIG_BEVEL = 0.006;                     // bevelSize and bevelThickness; thin or tiny parts clamp it
+const FIG_HAIR_BACK_INSET = 0.003;           // bob front sits this far behind the face front
+const FIG_HAIR_PROUD = 0.006;                // cap and side strands, in front of the face
+const FIG_FRINGE_PROUD = 0.01;
+const FIG_EYE_DEPTH = 0.008;
+const FIG_EYE_PROUD = 0.006;
+const FIG_HIGHLIGHT_PROUD = 0.002;
+const FIG_NOSE_PROUD = 0.004;
+const OUTLINE_DETAIL = true;
+const FIG_OUTLINE_STROKE = 0.004;
+const FIG_OUTLINE_PROUD = 0.002;
+const FIG_SHOE_FORWARD = 0.05;               // × FIG_DEPTH, toes ahead of the legs
+const FIG_BOOK_LONG = 0.205;                 // × FIG_HEIGHT
+const FIG_BOOK_SHORT = 0.13;                 // × FIG_HEIGHT
+const FIG_BOOK_TILT = 35;                    // degrees, top leaning away from her body
+const FIG_BOOK_CORNER = 0.01;
+const FIG_BOOK_Z = [-0.3, 0.2];              // × FIG_DEPTH; front stays behind the hand that overlaps its corner
+const FIG_PAGE = { count: 3, thick: 0.004, gap: 0.0015, out: 0.002, len: 0.86 };
+const FIG_SPINE = { width: 0.004, inset: 0.012, len: 0.86 };
+const FIG_LOOP = { tube: 0.008, r: 0.022, sink: 0.008, tubeSegs: 6, radialSegs: 12 }; // sink: centerline dip into the hair
+const FIG_SPLIT = { centerR: 0.06, wireR: 0.008, yaw: 35, caps: 12 };
+const FIG_MASS = 3 * (8 * 0.21 * 0.23 * 0.045);  // old sketchbook charm mass
+const FIG_DENSITY = 130;                     // starting density; rescaled so the total is FIG_MASS
+const FIG_MARGIN = 0.004;                    // collider rounding
+const FIG_YAW_LIMIT = 15;                    // degrees
+const FIG_ROLL_LIMIT = 8;
+const FIG_FACING_GAIN = 6;
+const FIG_PX = { cx: 497, top: 166, foot: 617 };   // drawing pixels: center line, hair top, shoe bottom
+const FIG_OUTLINES = {
+  hairBack: [[452,166],[546,166],[598,186],[628,222],[642,290],[642,396],[622,432],[600,400],[586,362],[412,362],[412,394],[376,424],[362,404],[354,290],[366,222],[396,186]],
+  cap: [[453,167],[545,167],[597,187],[626,223],[640,268],[612,276],[568,259],[530,252],[496,240],[462,227],[420,248],[382,272],[358,262],[367,223],[397,187]],
+  strandL: [[358,250],[388,262],[388,326],[414,356],[414,394],[376,424],[363,404],[355,300]],
+  strandR: [[606,268],[640,262],[641,396],[622,431],[600,400],[586,360],[596,338],[607,322]],
+  face: [[382,270],[430,240],[462,224],[540,242],[606,262],[612,290],[610,322],[598,338],[575,350],[522,364],[470,364],[420,350],[394,334],[382,318]],
+  fringe: [[468,229],[497,242],[508,253],[528,261],[566,265],[592,273],[574,284],[550,281],[524,275],[507,269],[495,262],[483,248]],
+  torso: [[452,345],[542,345],[566,394],[575,430],[578,466],[572,494],[558,516],[526,527],[468,527],[436,516],[420,492],[417,460],[421,428],[430,394]],
+  armL: [[436,424],[416,430],[402,452],[386,447],[369,445],[353,451],[346,467],[353,483],[369,489],[385,484],[398,477],[420,481],[432,470]],  // forearm raised, round hand at hip height
+  armR: [[566,408],[602,408],[620,420],[626,442],[618,462],[608,480],[602,494],[590,500],[578,495],[573,482],[572,462],[566,440]],          // hangs, hand at the bottom
+  legL: [[440,518],[482,518],[489,525],[489,588],[483,594],[439,594],[433,588],[433,525]],
+  legR: [[506,518],[550,518],[557,525],[557,588],[551,594],[505,594],[499,588],[499,525]],
+  shoeL: [[452,584],[478,584],[486,590],[486,610],[478,617],[440,617],[428,612],[426,602],[432,592],[442,586]],
+  shoeR: [[516,584],[542,584],[552,586],[562,592],[566,602],[564,612],[552,617],[514,617],[506,610],[506,590]],
+  collar: [[446,382],[480,377],[497,391],[514,377],[548,382]]
+};
+const FIG_EYE_L = { c: [432, 306], r: 29 };
+const FIG_EYE_R = { c: [557, 308], r: 29 };
+const FIG_HIGHLIGHT = { from: -12, to: 48, mid: 18, outer: 0.82, inner: 0.45 }; // degrees clockwise from 3 o'clock; radii × eye r
+const FIG_NOSE = { c: [500, 336], r: 5 };
+const FIG_BOOK_AT = [592, 490];              // bottom-left book corner, under her right hand
+const FIG_CHIN_PX = 360;                     // for the proportion report
 
-  function rngFn(seed) {
-    return () => {
-      seed |= 0; seed = seed + 0x6D2B79F5 | 0;
-      let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
-      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
-    };
+const FIG_S = FIG_HEIGHT / (FIG_PX.foot - FIG_PX.top);
+const figPt = ([px, py]) => new THREE.Vector2((px - FIG_PX.cx) * FIG_S, (FIG_PX.foot - py) * FIG_S);
+function figNgon([cx, cy], r, n, rot = 0) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = rot + (i / n) * Math.PI * 2;
+    pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
   }
-  function canvasTex(w, h, draw) {
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    draw(c.getContext('2d'), w, h);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    tex._canvas = c;
-    return tex;
-  }
-  function drawSide(ctx, w, h, id, spine) {
-    ctx.fillStyle = BOOK.paper; ctx.fillRect(0, 0, w, h);
-    const r = rngFn(id * 97 + 3);
-    for (let i = 0; i < 3500; i++) { ctx.fillStyle = `rgba(90,70,40,${r() * .05})`; ctx.fillRect(r() * w, r() * h, 1.6, 1.6); }
-    const g = spine === 'left' ? ctx.createLinearGradient(0, 0, 90, 0) : ctx.createLinearGradient(w, 0, w - 90, 0);
-    g.addColorStop(0, 'rgba(60,45,20,.28)'); g.addColorStop(1, 'rgba(60,45,20,0)');
-    ctx.fillStyle = g; ctx.fillRect(spine === 'left' ? 0 : w - 90, 0, 90, h);
-  }
-  const PWpx = 560, PHpx = Math.round(560 * PH / PW);
-  const sideTex = {};
-  function sideTexture(id, spine) {
-    const tex = canvasTex(PWpx, PHpx, (ctx, w, h) => drawSide(ctx, w, h, id, spine));
-    if (spine === 'right') { tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = -1; tex.offset.x = 1; }
-    return tex;
-  }
-
-  const group = new THREE.Group();
-  const inner = new THREE.Group();
-  group.add(inner);
-
-  const bump = canvasTex(256, 256, (ctx, w, h) => {
-    const r = rngFn(4); ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 9000; i++) { const v = 90 + r() * 80; ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(r() * w, r() * h, 2, 2); }
-  });
-  bump.colorSpace = THREE.NoColorSpace; bump.wrapS = bump.wrapT = THREE.RepeatWrapping; bump.repeat.set(5, 6);
-  const coverMat = new THREE.MeshStandardMaterial({ color: BOOK.coverColor, roughness: .62, metalness: 0, bumpMap: bump, bumpScale: .8 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(BOOK.coverColor).multiplyScalar(.7), roughness: .7, bumpMap: bump, bumpScale: .8 });
-  const edgeMat = new THREE.MeshStandardMaterial({ color: '#ebe4d2', roughness: 1 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: '#d3d6db', metalness: 1, roughness: .22 });
-
-  const coverGeo = new RoundedBoxGeometry(W, H, T, 4, .014);
-  function decal(w, h, tex, rotY = 0) {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: .85 }));
-    m.rotation.y = rotY; return m;
-  }
-  const endpaperTex = canvasTex(520, 700, (ctx, w, h) => drawSide(ctx, w, h, 0, 'left'));
-
-  const back = new THREE.Mesh(coverGeo, coverMat); back.position.set(W / 2, 0, -T / 2); inner.add(back);
-  const backPaper = decal(W - .03, H - .03, endpaperTex); backPaper.position.set(W / 2, 0, .0006); inner.add(backPaper);
-  const spine = new THREE.Mesh(new THREE.CylinderGeometry(T / 2, T / 2, H - .004, 24), darkMat); spine.position.set(0, 0, -T / 2); inner.add(spine);
-
-  const eyelet = new THREE.Object3D();
-  const eyeRing = new THREE.Mesh(new THREE.TorusGeometry(.04, .0095, 16, 40), metalMat);
-  const eyeBase = new THREE.Mesh(new THREE.CylinderGeometry(.014, .014, .02, 20), metalMat);
-  eyeBase.position.y = -.041;
-  eyelet.add(eyeRing, eyeBase);
-  inner.add(eyelet);
-
-  const blockR = new THREE.Mesh(new THREE.BoxGeometry(PW - .004, PH - .004, 1), edgeMat);
-  const blockL = new THREE.Mesh(new THREE.BoxGeometry(PW - .004, PH - .004, 1), edgeMat);
-  inner.add(blockR, blockL);
-
-  const zR = k => k === 0 ? (N + 1) * G + T / 2 : (N - k + 1) * G;
-  const zL = k => k === 0 ? -T / 2 : k * G;
-  const leaves = [];
-
-  const piv = new THREE.Group(); inner.add(piv);
-  const front = new THREE.Mesh(coverGeo, coverMat); front.position.x = W / 2; piv.add(front);
-  const inside = decal(W - .03, H - .03, endpaperTex, Math.PI); inside.position.set(W / 2, 0, -T / 2 - .0006); piv.add(inside);
-  leaves.push({ k: 0, piv, t: 0, v: 0, target: 0, cover: true });
-
-  const pageGeo = new THREE.PlaneGeometry(PW, PH, SEG, 1); pageGeo.translate(PW / 2, 0, 0);
-  for (let k = 1; k <= N; k++) {
-    const geo = pageGeo.clone();
-    const fid = 2 * k - 1, bid = 2 * k;
-    const fT = sideTexture(fid, 'left'), bT = sideTexture(bid, 'right');
-    sideTex[fid] = fT; sideTex[bid] = bT;
-    const g = new THREE.Group();
-    const f = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: fT, roughness: .92, side: THREE.FrontSide }));
-    const b = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: bT, roughness: .92, side: THREE.BackSide }));
-    g.add(f, b); g.position.x = PX0; inner.add(g);
-    g.visible = false;                                 // closed chain mode: page block stands in for the leaves
-    leaves.push({ k, piv: g, geo, t: 0, v: 0, target: 0, cover: false, f, b });
-  }
-
-  function poseLeaf(L) {
-    const s = smooth(Math.min(1, Math.max(0, L.t)));
-    L.piv.position.z = zR(L.k) * (1 - s) + zL(L.k) * s;
-    if (L.cover) { L.piv.rotation.y = -L.t * Math.PI; return; }
-    const pos = L.geo.attributes.position, ds = PW / SEG;
-    const curl = BOOK.curl * Math.sin(Math.PI * L.t) + THREE.MathUtils.clamp(L.v * .03, -.2, .2);
-    let x = 0, z = 0;
-    for (let i = 0; i <= SEG; i++) {
-      pos.setX(i, x); pos.setZ(i, z); pos.setX(i + SEG + 1, x); pos.setZ(i + SEG + 1, z);
-      const u = (i + .5) / SEG;
-      const a = Math.max(0, L.t * Math.PI - curl * u * (L.t < .02 || L.t > .98 ? 0 : 1));
-      x += ds * Math.cos(a); z += ds * Math.sin(a);
-    }
-    pos.needsUpdate = true; L.geo.computeVertexNormals();
-  }
-  function layoutBlocks() {
-    let dR = 0, dL = 0;
-    for (let k = 1; k <= N; k++) { if (leaves[k].t > .5) dL += G; else dR += G; }
-    blockR.visible = dR > .003; blockR.scale.z = Math.max(dR - .0016, .0001); blockR.position.set(PX0 + PW / 2, 0, (dR - .0016) / 2);
-    blockL.visible = dL > .003; blockL.scale.z = Math.max(dL - .0016, .0001); blockL.position.set(-(PX0 + PW / 2), 0, (dL - .0016) / 2);
-  }
-  poseLeaf(leaves[0]);
-  layoutBlocks();
-
-  // Old black-tag height, including the bevel, so the cover matches that charm.
-  const tagProbe = new THREE.Group();
-  tagProbe.add(new THREE.Mesh(extrude(rrectShape(0.42, 0.46, 0.08), 0.07)));
-  tagProbe.updateMatrixWorld(true);
-  const tagH = new THREE.Box3().setFromObject(tagProbe).getSize(new THREE.Vector3()).y;
-
-  group.updateMatrixWorld(true);
-  const box = new THREE.Box3();
-  for (const m of [back, backPaper, spine, front, inside, blockR]) box.expandByObject(m);
-  const size = box.getSize(new THREE.Vector3());
-  const center = box.getCenter(new THREE.Vector3());
-  eyelet.position.set(center.x, box.max.y + EYE_RAISE, center.z);   // top-center, so it hangs straight
-  inner.position.copy(eyelet.position).multiplyScalar(-1);          // eyelet hole → group origin
-  const scale = tagH / size.y;
-  group.scale.setScalar(scale);
-  const anchorY = (size.y / 2 + EYE_RAISE) * scale;                  // book center sits this far below the hole
-  const half = { x: size.x / 2 * scale, y: size.y / 2 * scale, z: size.z / 2 * scale };
-  const oldMass = 3 * (8 * 0.21 * 0.23 * 0.045);
-  const volume = 8 * half.x * half.y * half.z;
-  const density = oldMass / volume;
-
-  let wasClosed = true;
-  function update(dt) {
-    const sub = Math.max(1, Math.ceil(dt / (1 / 120))), h = dt / sub;
-    for (let s = 0; s < sub; s++) {
-      for (const L of leaves) {
-        const a = BOOK.k * (L.target - L.t) - BOOK.d * L.v;
-        L.v += a * h; L.t += L.v * h;
-        if (L.t < 0) { L.t = 0; L.v = 0; }
-        if (L.t > 1) { L.t = 1; L.v = 0; }
-      }
-    }
-    const closed = leaves.every(L => L.target < .5 && L.t < .001);
-    if (closed && wasClosed) return;
-    wasClosed = closed;
-    for (const L of leaves) {
-      if (L.cover) poseLeaf(L);
-      else { L.piv.visible = !closed; if (!closed) poseLeaf(L); }
-    }
-    const c = smooth(leaves[0].t);
-    inner.position.x = -eyelet.position.x + (W / 2) * c;
-    layoutBlocks();
-  }
-  function flippedCount() { return leaves.filter(L => L.target > .5).length; }
-  function next() { const L = leaves.find(L => L.target < .5); if (L) L.target = 1; }
-  function prev() { for (let i = leaves.length - 1; i >= 0; i--) if (leaves[i].target > .5) { leaves[i].target = 0; return; } }
-  function open() { if (flippedCount() === 0) next(); }
-  function close() { leaves.forEach((L, i) => setTimeout(() => { L.target = 0; }, (leaves.length - 1 - i) * 60)); }
-  function setPage(id, src) {
-    const tex = sideTex[id]; if (!tex) return;
-    const c = tex._canvas, ctx = c.getContext('2d');
-    const done = () => { tex.needsUpdate = true; };
-    if (typeof src === 'function') { src(ctx, c.width, c.height); done(); }
-    else if (typeof src === 'string') { const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => { ctx.drawImage(img, 0, 0, c.width, c.height); done(); }; img.src = src; }
-    else { ctx.drawImage(src, 0, 0, c.width, c.height); done(); }
-  }
-
-  return { group, update, next, prev, open, close, setPage, leaves, eyelet, anchorY, half, density, scale, tagH, size: { x: size.x, y: size.y, z: size.z } };
+  return pts;
 }
-const sketchbook = buildSketchbook();
+function figArea(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p.x * q.y - q.x * p.y; }
+  return a / 2;
+}
+function figThickness(pts) {                 // 2·area/perimeter: the inradius for round parts, the width for thin bands
+  let per = 0;
+  for (let i = 0; i < pts.length; i++) per += pts[i].distanceTo(pts[(i + 1) % pts.length]);
+  return 2 * Math.abs(figArea(pts)) / per;
+}
+const figBevelSize = (pts) => Math.min(FIG_BEVEL, 0.3 * figThickness(pts));
+function figInset(pts, d) {
+  const n = pts.length, sgn = figArea(pts) > 0 ? 1 : -1;
+  return pts.map((p, i) => {
+    const e1 = p.clone().sub(pts[(i - 1 + n) % n]).normalize();
+    const e2 = pts[(i + 1) % n].clone().sub(p).normalize();
+    const n1 = new THREE.Vector2(-e1.y, e1.x).multiplyScalar(sgn);
+    const n2 = new THREE.Vector2(-e2.y, e2.x).multiplyScalar(sgn);
+    const m = n1.clone().add(n2);
+    if (m.lengthSq() < 1e-10) return p.clone().addScaledVector(n1, d);
+    m.normalize();
+    return p.clone().addScaledVector(m, d / Math.max(m.dot(n1), 0.3));
+  });
+}
+function figStrip(pts, width) {
+  const left = [], right = [];
+  for (let i = 0; i < pts.length; i++) {
+    const t = pts[Math.min(pts.length - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).normalize();
+    const nrm = new THREE.Vector2(-t.y, t.x).multiplyScalar(width / 2);
+    left.push(pts[i].clone().add(nrm));
+    right.push(pts[i].clone().sub(nrm));
+  }
+  return left.concat(right.reverse());
+}
+function figPrism(pts, z0, z1) {
+  const total = z1 - z0;
+  const bt = Math.min(FIG_BEVEL, total * 0.3);
+  const bs = figBevelSize(pts);
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts), {
+    depth: total - 2 * bt, bevelEnabled: true, bevelThickness: bt, bevelSize: bs, bevelOffset: -bs,
+    bevelSegments: 1, curveSegments: 1
+  });
+  g.translate(0, 0, z0 + bt);
+  const flat = g.index ? g.toNonIndexed() : g;
+  flat.computeVertexNormals();
+  return flat;
+}
+function figSlab(pts, z0, z1) {              // flat detail plate, no bevel
+  const g = new THREE.ExtrudeGeometry(pts instanceof THREE.Shape ? pts : new THREE.Shape(pts), { depth: z1 - z0, bevelEnabled: false, curveSegments: 1 });
+  g.translate(0, 0, z0);
+  const flat = g.index ? g.toNonIndexed() : g;
+  flat.computeVertexNormals();
+  return flat;
+}
+function figOutlineRing(pts, zFront) {       // blue stroke just inside the bevel, on the flat front face
+  const inset = figBevelSize(pts);
+  const shape = new THREE.Shape(figInset(pts, inset));
+  shape.holes.push(new THREE.Path(figInset(pts, inset + FIG_OUTLINE_STROKE)));
+  return figSlab(shape, zFront - 0.001, zFront + FIG_OUTLINE_PROUD);
+}
+
+function buildFigurine() {
+  const D = FIG_DEPTH, R = FIG_DEPTH_RATIO, front = D / 2;
+  // envMap set explicitly: with only scene.environment, three ignores envMapIntensity.
+  const blue = new THREE.MeshStandardMaterial({ color: FIG_BLUE, roughness: FIG_ROUGHNESS, metalness: 0, flatShading: true, envMap: scene.environment, envMapIntensity: FIG_ENV.blue });
+  const white = new THREE.MeshPhysicalMaterial({ color: FIG_WHITE, roughness: FIG_ROUGHNESS, metalness: 0, clearcoat: FIG_WHITE_CLEARCOAT, flatShading: true, envMap: scene.environment, envMapIntensity: FIG_ENV.white });
+  const group = new THREE.Group();
+  group.name = 'figurine';
+  const P = (k) => FIG_OUTLINES[k].map(figPt);
+  const add = (geo, mat, name, parent = group) => { const m = new THREE.Mesh(geo, mat); m.name = name; parent.add(m); return m; };
+  const span = (ratio, shift = 0) => [(-ratio / 2 + shift) * D, (ratio / 2 + shift) * D];
+
+  // Head: bob behind, face, hair cap and side strands in front, fringe in front of those.
+  const hairBackZ = [front - FIG_HAIR_BACK_INSET - R.hair * D, front - FIG_HAIR_BACK_INSET];
+  add(figPrism(P('hairBack'), ...hairBackZ), blue, 'fig-hair-back');
+  add(figPrism(P('face'), -front, front), white, 'fig-face');
+  for (const k of ['cap', 'strandL', 'strandR']) add(figPrism(P(k), front - 0.3 * D, front + FIG_HAIR_PROUD), blue, `fig-hair-${k}`);
+  add(figPrism(P('fringe'), front - 0.2 * D, front + FIG_FRINGE_PROUD), blue, 'fig-fringe');
+  const eyeZ = [front + FIG_EYE_PROUD - FIG_EYE_DEPTH, front + FIG_EYE_PROUD];
+  for (const [eye, side] of [[FIG_EYE_L, 'L'], [FIG_EYE_R, 'R']]) {
+    add(figPrism(figNgon(eye.c, eye.r, 8, Math.PI / 8).map(figPt), ...eyeZ), blue, `fig-eye-${side}`);
+    const at = (deg, k) => {
+      const a = THREE.MathUtils.degToRad(deg);
+      return figPt([eye.c[0] + Math.cos(a) * eye.r * k, eye.c[1] + Math.sin(a) * eye.r * k]);
+    };
+    const tri = [at(FIG_HIGHLIGHT.from, FIG_HIGHLIGHT.outer), at(FIG_HIGHLIGHT.to, FIG_HIGHLIGHT.outer), at(FIG_HIGHLIGHT.mid, FIG_HIGHLIGHT.inner)];
+    add(figPrism(tri, eyeZ[1] - 0.002, eyeZ[1] + FIG_HIGHLIGHT_PROUD), white, `fig-eye-highlight-${side}`);
+  }
+  add(figPrism(figNgon(FIG_NOSE.c, FIG_NOSE.r, 5, -Math.PI / 2).map(figPt), front - 0.002, front + FIG_NOSE_PROUD), blue, 'fig-nose');
+
+  // Body. Each part is its own prism; its outline stroke sits on its flat front face.
+  const body = [
+    ['torso', P('torso'), span(R.torso)],
+    ['armL', P('armL'), span(R.arm)], ['armR', P('armR'), span(R.arm)],
+    ['legL', P('legL'), span(R.leg)], ['legR', P('legR'), span(R.leg)],
+    ['shoeL', P('shoeL'), span(R.shoe, FIG_SHOE_FORWARD)], ['shoeR', P('shoeR'), span(R.shoe, FIG_SHOE_FORWARD)]
+  ];
+  for (const [name, pts, [z0, z1]] of body) {
+    add(figPrism(pts, z0, z1), white, `fig-${name}`);
+    if (OUTLINE_DETAIL) add(figOutlineRing(pts, z1), blue, `fig-${name}-outline`);
+  }
+  if (OUTLINE_DETAIL) {
+    const torsoFront = R.torso * D / 2;
+    add(figSlab(figStrip(P('collar'), FIG_OUTLINE_STROKE), torsoFront - 0.001, torsoFront + FIG_OUTLINE_PROUD), blue, 'fig-collar');
+  }
+
+  // Sketchbook in her right hand. Local origin is its bottom-left corner.
+  const tilt = THREE.MathUtils.degToRad(FIG_BOOK_TILT);
+  const bw = FIG_BOOK_SHORT * FIG_HEIGHT, bl = FIG_BOOK_LONG * FIG_HEIGHT, rc = FIG_BOOK_CORNER;
+  const bookPts = [];
+  for (const [cx, cy, a0] of [[bw - rc, rc, -90], [bw - rc, bl - rc, 0], [rc, bl - rc, 90], [rc, rc, 180]]) {
+    for (let k = 0; k < 3; k++) {
+      const a = THREE.MathUtils.degToRad(a0 + k * 45);
+      bookPts.push(new THREE.Vector2(cx + Math.cos(a) * rc, cy + Math.sin(a) * rc));
+    }
+  }
+  const [bz0, bz1] = FIG_BOOK_Z.map(v => v * D);
+  const book = new THREE.Group();
+  book.name = 'fig-book';
+  book.position.set(...figPt(FIG_BOOK_AT).toArray(), 0);
+  book.rotation.z = -tilt;
+  group.add(book);
+  add(figPrism(bookPts, bz0, bz1), blue, 'fig-book-cover', book);
+  const spine = add(new THREE.BoxGeometry(FIG_SPINE.width, bl * FIG_SPINE.len, FIG_OUTLINE_PROUD + 0.001), white, 'fig-book-spine', book);
+  spine.position.set(FIG_SPINE.inset + FIG_SPINE.width / 2, bl / 2, bz1 + (FIG_OUTLINE_PROUD - 0.001) / 2);
+  const bookBt = Math.min(FIG_BEVEL, (bz1 - bz0) * 0.3);
+  const stack = FIG_PAGE.count * FIG_PAGE.thick + (FIG_PAGE.count - 1) * FIG_PAGE.gap;
+  const wallMid = (bz0 + bz1) / 2;
+  for (let i = 0; i < FIG_PAGE.count; i++) {
+    const embed = FIG_BEVEL;
+    const page = add(new THREE.BoxGeometry(embed + FIG_PAGE.out, bl * FIG_PAGE.len, FIG_PAGE.thick), white, `fig-book-page${i}`, book);
+    page.position.set(bw + (FIG_PAGE.out - embed) / 2, bl / 2, wallMid - stack / 2 + FIG_PAGE.thick / 2 + i * (FIG_PAGE.thick + FIG_PAGE.gap));
+  }
+  book.updateMatrix();
+  const bookWorld = bookPts.concat([new THREE.Vector2(bw + FIG_PAGE.out, 0), new THREE.Vector2(bw + FIG_PAGE.out, bl)])
+    .map(p => { const v = new THREE.Vector3(p.x, p.y, 0).applyMatrix4(book.matrix); return new THREE.Vector2(v.x, v.y); });
+
+  // Hang loop. spawnFigurine moves it over the center of mass.
+  const loop = add(new THREE.TorusGeometry(FIG_LOOP.r, FIG_LOOP.tube, FIG_LOOP.tubeSegs, FIG_LOOP.radialSegs), blue, 'fig-loop');
+  const loopY = FIG_HEIGHT + FIG_LOOP.r - FIG_LOOP.sink;
+  function setLoop(x, z) {
+    loop.position.set(x, loopY, z);
+    return { x, y: loopY, z };
+  }
+
+  // Six convex hulls: head and hair, torso, each arm with its hand, legs with shoes, sketchbook.
+  const prism = (ptsList, z0, z1) => {
+    const out = [];
+    for (const pts of ptsList) for (const p of pts) out.push(p.x, p.y, z0, p.x, p.y, z1);
+    return out;
+  };
+  const shoeZ = span(R.shoe, FIG_SHOE_FORWARD);
+  const hulls = [
+    prism([P('hairBack')], hairBackZ[0], front + FIG_FRINGE_PROUD),
+    prism([P('torso')], ...span(R.torso)),
+    prism([P('armL')], ...span(R.arm)),
+    prism([P('armR')], ...span(R.arm)),
+    prism([P('legL'), P('legR'), P('shoeL'), P('shoeR')], Math.min(span(R.leg)[0], shoeZ[0]), Math.max(span(R.leg)[1], shoeZ[1])),
+    prism([bookWorld], bz0, bz1)
+  ];
+
+  const box = new THREE.Box3().setFromObject(group);
+  const size = box.getSize(new THREE.Vector3());
+  const headFrac = (FIG_CHIN_PX - FIG_PX.top) / (FIG_PX.foot - FIG_PX.top);
+  const torsoBottom = Math.max(...FIG_OUTLINES.torso.map(p => p[1]));
+  const torsoFrac = (torsoBottom - FIG_CHIN_PX) / (FIG_PX.foot - FIG_PX.top);
+  const verts = Object.fromEntries(Object.entries(FIG_OUTLINES).filter(([k]) => k !== 'collar').map(([k, v]) => [k, v.length]));
+  group.userData.layout = {
+    height: +FIG_HEIGHT.toFixed(4), width: +size.x.toFixed(4), widthOverHeight: +(size.x / FIG_HEIGHT).toFixed(3),
+    headTorsoLegs: [headFrac, torsoFrac, 1 - headFrac - torsoFrac].map(v => +(v * 100).toFixed(1)),
+    bookVertical: +((bl * Math.cos(tilt) + bw * Math.sin(tilt)) / FIG_HEIGHT).toFixed(3),
+    verts
+  };
+  return { group, hulls, setLoop, loopY };
+}
 
 /* ------------------------------------------------------------------ *
  * 4c. KNOTTED EARBUDS. The bow hangs on the main ring by its top loop.
@@ -2048,14 +2103,7 @@ function buildNameCharm() {
 function makeName() { if (!_nameBuilt) _nameBuilt = buildNameCharm(); return _nameBuilt; }
 
 const CHARMS = [
-  { name: 'tag', links: 3, angle: -18, z: -0.17,
-    link: { a: 0.040, r: 0.006, s: 1, len: 0.060 }, // round jump rings, smaller than the oval chains
-    anchorY: sketchbook.anchorY,             // book center → eyelet, so the mass hangs below the hole
-    jointY: 0,                               // charm origin is the eyelet, so the joint is (0, 0, 0)
-    density: sketchbook.density,             // same total mass as the old black tag
-    build() { return sketchbook.group; },
-    collider: (RA) => RA.ColliderDesc.cuboid(sketchbook.half.x, sketchbook.half.y, sketchbook.half.z)
-      .setTranslation(0, -sketchbook.anchorY, 0) },
+  { name: 'figure', chainStyle: 'figurine', angle: -18, z: -0.17 },
 
   { name: 'barrel', chainStyle: 'beadloop', angle: 0, z: 0.12, anchorY: 0, jointY: 0,
     build() { return buildEgg(); } },
@@ -2086,8 +2134,10 @@ const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020 | 
 const G_EGG    = (0x0020 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040);    // egg hits other charms, not its own beads
 const G_EGGCHAIN = (0x0010 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040);  // beads and split ring: other charms, not each other or the egg
 const G_NAME   = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020); // letters: every charm, but not their own split ring
-const G_NAMERING = (0x0040 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0080); // split ring hits other charms and their chain links, not the main ring or the letters
-const G_LINK   = (0x0080 << 16) | 0x0040;             // chain links: only the name split ring. Nothing else about them changes.
+const G_NAMERING = (0x0040 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0080 | 0x0100); // split ring hits other charms and their chain links, not the main ring or the letters
+const G_LINK   = (0x0080 << 16) | 0x0040 | 0x0200;    // chain links: the name split ring and the figurine
+const G_FIG    = ((0x0001 | 0x0200) << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080); // figurine: charms and chain links, not its own split ring
+const G_FIGRING = (0x0100 << 16) | 0x0040;            // figurine split ring: only the name split ring, like the jump rings it replaces
 const G_NONE   = 0x00000000;                           // main ring: mass only, no contacts
 
 const parts = [];                        // every body we bake: {name, body, obj}
@@ -2129,10 +2179,10 @@ const threadOff = innerTop - RING_TUBE;                     // where the ring tu
 const mkLink = () => { const g = new THREE.TorusGeometry(LINK.a, LINK.r, 10, 28); g.scale(1, LINK.s, 1); return g; };
 const linkGeoFlat = mkLink();                               // loop faces the camera
 const linkGeoSide = mkLink().rotateY(Math.PI / 2);          // loop edge-on: this is the one that wraps the ring
-const roundLink = CHARMS.find(c => c.link).link;
+const roundLink = CHARMS.find(c => c.link)?.link;
 const mkRound = () => { const g = new THREE.TorusGeometry(roundLink.a, roundLink.r, 12, 32); g.scale(1, roundLink.s, 1); return g; };
-const roundGeoFlat = mkRound();
-const roundGeoSide = mkRound().rotateY(Math.PI / 2);
+const roundGeoFlat = roundLink && mkRound();
+const roundGeoSide = roundLink && mkRound().rotateY(Math.PI / 2);
 const beadGeo = new THREE.SphereGeometry(CFG.ball.r, 24, 16);
 const neckGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35, Math.max(CFG.ball.pitch - CFG.ball.r * 1.15, 0.004), 12);
 const stemGeo = new THREE.CylinderGeometry(CFG.ball.r * 0.35, CFG.ball.r * 0.35, CFG.linkLen / 2 - CFG.ball.r, 12);
@@ -2509,6 +2559,85 @@ function spawnNameRing(c, att) {
     letterDensity: +letterDensity.toFixed(2), ratio: +ratio.toFixed(2)
   });
 }
+// Figurine: one rigid body on a small split ring. The ring threads the main ring and the loop on her head.
+let figureMeta = null;
+function spawnFigurine(c, att) {
+  const fig = buildFigurine();
+  const { centerR, wireR } = FIG_SPLIT;
+  const colR = wireR + 0.004;
+  const yA = centerR - wireR - RING_TUBE;                 // main-ring wire resting in the top of the hole
+  const yB = -centerR;                                    // bottom wire, threaded through her head loop
+
+  const body = dyn(0, 0, 0, CFG.charmDamp);
+  if (body.enableCcd) body.enableCcd(true);
+  const hullDesc = (pts, density) => RAPIER.ColliderDesc.roundConvexHull(new Float32Array(pts), FIG_MARGIN)
+    .setDensity(density).setFriction(0.4).setRestitution(CFG.restitution).setCollisionGroups(G_FIG);
+  const probe = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
+  for (const h of fig.hulls) world.createCollider(hullDesc(h, FIG_DENSITY), probe);
+  const massAtDensity = probe.mass();
+  world.removeRigidBody(probe);
+  const density = FIG_DENSITY * FIG_MASS / massAtDensity;
+  for (const h of fig.hulls) world.createCollider(hullDesc(h, density), body);
+  const com = body.localCom();
+  const hole = fig.setLoop(com.x, com.z);                 // loop straight above the center of mass
+  const anchor = { x: hole.x, y: hole.y + (FIG_LOOP.r - FIG_LOOP.tube) - wireR, z: hole.z };
+
+  // Lean the ring toward the figure's depth lane, then yaw its hole open toward the camera.
+  const run = (yA - yB) + (anchor.y - com.y);
+  const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
+  const yAxis = new THREE.Vector3(0, Math.cos(phi), -Math.sin(phi));
+  const tangent = new THREE.Vector3(1, 0, 0).sub(yAxis.clone().multiplyScalar(yAxis.x)).normalize();
+  const towardCam = new THREE.Vector3().crossVectors(tangent, yAxis).normalize();
+  const yaw = THREE.MathUtils.degToRad(FIG_SPLIT.yaw);
+  const holeAxis = tangent.clone().multiplyScalar(Math.cos(yaw)).addScaledVector(towardCam, Math.sin(yaw)).normalize();
+  const xAxis = new THREE.Vector3().crossVectors(yAxis, holeAxis).normalize();
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, holeAxis));
+  const attach = new THREE.Vector3(att.x, ringCY + att.y, 0);
+  const ringPos = attach.clone().sub(new THREE.Vector3(0, yA, 0).applyQuaternion(q));
+  const jointB = ringPos.clone().add(new THREE.Vector3(0, yB, 0).applyQuaternion(q));
+  body.setTranslation({ x: jointB.x - anchor.x, y: jointB.y - anchor.y, z: jointB.z - anchor.z }, true);
+
+  const ringDamp = [CFG.linkDamp[0], 0.4 / CFG.calm];
+  const ring = dyn(ringPos.x, ringPos.y, ringPos.z, ringDamp);
+  ring.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+  if (ring.enableCcd) ring.enableCcd(true);
+  const hh = Math.PI * centerR / FIG_SPLIT.caps - colR * 0.5;
+  const placeCaps = (n, z, a0, a1) => {
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i + 0.5) / n * (a1 - a0);
+      const qCap = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-Math.sin(a), Math.cos(a), 0));
+      world.createCollider(
+        RAPIER.ColliderDesc.capsule(Math.max(hh, 0.004), colR)
+          .setTranslation(Math.cos(a) * centerR, Math.sin(a) * centerR, z)
+          .setRotation({ x: qCap.x, y: qCap.y, z: qCap.z, w: qCap.w })
+          .setDensity(FIG_DENSITY).setFriction(0.4)
+          .setCollisionGroups(G_FIGRING).setRestitution(0),
+        ring);
+    }
+  };
+  placeCaps(FIG_SPLIT.caps, 0, 0, Math.PI * 2);
+  placeCaps(3, wireR * 2, -Math.PI / 4, Math.PI / 4);
+  placeCaps(3, -wireR * 2, Math.PI - Math.PI / 4, Math.PI + Math.PI / 4);   // balances the overlap
+  joint(ringBody, att, ring, { x: 0, y: yA, z: 0 });
+  joint(ring, { x: 0, y: yB, z: 0 }, body, anchor);
+  const ringMesh = new THREE.Mesh(makeSplitRingGeometry(centerR, wireR), M.chrome);
+  ringMesh.name = 'figure-split-ring';
+  addPart(`${c.name}_ring`, ring, ringMesh);
+  addPart(c.name, body, fig.group, c.z);
+
+  const r5 = v => +v.toFixed(5);
+  figureMeta = {
+    mass: r5(body.mass()), density: +density.toFixed(2), targetMass: r5(FIG_MASS),
+    com: { x: r5(com.x), y: r5(com.y), z: r5(com.z) },
+    loopHole: { x: r5(hole.x), y: r5(hole.y), z: r5(hole.z) },
+    holeMinusCom: { x: r5(hole.x - com.x), z: r5(hole.z - com.z) },
+    ringMass: r5(ring.mass()), ringToFigure: +(ring.mass() / body.mass()).toFixed(2),
+    hulls: fig.hulls.length, ccd: !!(body.isCcdEnabled && body.isCcdEnabled()),
+    split: { centerR, wireR, yA: r5(yA), yB, innerOverTube: +((centerR - wireR) / RING_TUBE).toFixed(2) },
+    layout: fig.group.userData.layout
+  };
+  console.log('figurine COM', JSON.stringify(figureMeta.com), 'loop hole', JSON.stringify(figureMeta.loopHole));
+}
 nameFont = await loadNameFont();
 for (const c of CHARMS) {
   const th = THREE.MathUtils.degToRad(c.angle);
@@ -2516,6 +2645,7 @@ for (const c of CHARMS) {
   if (c.name === 'bar') { earbuds.spawn({ ringBody, att, zLane: c.z }); continue; }
   if (c.chainStyle === 'beadloop') { spawnEggLoop(c, att); continue; }
   if (c.chainStyle === 'splitring') { spawnNameRing(c, att); continue; }
+  if (c.chainStyle === 'figurine') { spawnFigurine(c, att); continue; }
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
   const linkLen = c.link ? c.link.len : CFG.linkLen;
   const half = linkLen / 2;
@@ -2692,6 +2822,21 @@ function keepKeyFacing() {
   const k = CFG.ringFacing * STEP;
   p.body.setAngvel({ x: w.x * 0.9 - _eu.x * k, y: w.y * 0.9 - _eu.y * k, z: w.z }, true);
 }
+// Figurine: soft pull on pitch and yaw so she faces the camera, harder past FIG_YAW_LIMIT.
+// Roll only pulls back past FIG_ROLL_LIMIT, so the swing itself stays free.
+function keepFigureFacing() {
+  const p = parts.find(q => q.name === 'figure');
+  if (!p) return;
+  const q = p.body.rotation(), w = p.body.angvel();
+  _eu.setFromQuaternion(_qq.set(q.x, q.y, q.z, q.w), 'YXZ');
+  const k = CFG.ringFacing * STEP * FIG_FACING_GAIN;
+  const past = (v, deg) => { const lim = THREE.MathUtils.degToRad(deg); return Math.abs(v) > lim ? v - Math.sign(v) * lim : 0; };
+  p.body.setAngvel({
+    x: w.x * 0.85 - _eu.x * k,
+    y: w.y * 0.85 - (_eu.y + 2 * past(_eu.y, FIG_YAW_LIMIT)) * k,
+    z: w.z - past(_eu.z, FIG_ROLL_LIMIT) * k
+  }, true);
+}
 // Earbuds knot: damp tilt and yaw, and hard-limit both to ±8°. In-plane swing (z) stays free.
 function keepBarFacing() {
   const p = parts.find(q => q.name === 'bar');
@@ -2741,6 +2886,7 @@ function stepSim() {
   keepEggFacing();
   keepCapsuleFacing();
   keepKeyFacing();
+  keepFigureFacing();
   for (let s = 0; s < CFG.substeps; s++) {
     clampVelocities(); keepBarFacing(); keepLoopEdgeOn(); world.step(); keepBarFacing();
   }
@@ -2816,14 +2962,13 @@ renderer.setAnimationLoop(now => {
     syncFromPhysics();
     status.textContent = rec.on ? `● rec ${rec.frames.length}f (${(rec.frames.length / CFG.fps).toFixed(1)}s)` : 'live';
   }
-  sketchbook.update(dt);
   earbuds.updateCords();
   updateEggLinks();
   renderer.render(scene, camera);
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, sketchbook, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, get figure() { return figureMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
