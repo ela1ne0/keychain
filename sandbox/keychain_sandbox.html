@@ -828,13 +828,13 @@ const FIG_LINE = { proud: 0.004, embed: 0.008 };  // × FIG_HEIGHT, above the wh
 const FIG_PAGE = { count: 3, inset: 0.004 * FIG_SCALE, width: 0.0022 * FIG_SCALE, gap: 0.0018 * FIG_SCALE, proud: 0.0015 * FIG_SCALE }; // white page lines on the book's front face
 const FIG_PAGE_EDGE = [11, 12, 13, 14];      // bookmask point indices: its lower-left and bottom edges
 const FIG_HEAD_INSET = 0.0015;               // face plate sits this far inside the hair's side walls, so they don't flicker
-const FIG_HAIR_OUTER = [53, 9];              // hair point run (wrapping): right shoulder tip, over the top, left shoulder tip; the face plate is trimmed to it
+const FIG_HAIR_OUTER = [48, 9];              // hair point run (wrapping): right shoulder tip, over the top, left shoulder tip; the face plate is trimmed to it
 // Torso: the trace's torso contour is the image frame, so the body outline is assembled from traced
 // points around it: [part, contour, point]. Stroke inner edges, collar top, hair edge at the shoulders.
 const FIG_TORSO_TRACE = [
   ['lines', 3, 39], ['lines', 0, 95], ['lines', 0, 94], ['lines', 0, 93], ['lines', 0, 92], ['lines', 0, 91],
   ['lines', 4, 20], ['lines', 4, 19], ['lines', 4, 18], ['lines', 4, 17], ['lines', 4, 16], ['lines', 4, 15],
-  ['armR', 0, 0], ['armR', 0, 5], ['hair', 0, 53], ['hair', 0, 52],
+  ['armR', 0, 0], ['armR', 0, 5], ['hair', 0, 48], ['hair', 0, 47],
   ['lines', 5, 1], ['lines', 5, 2], ['lines', 5, 3], ['lines', 5, 4], ['lines', 5, 5], ['lines', 5, 6], ['lines', 5, 7],
   ['lines', 5, 8], ['lines', 5, 9], ['lines', 5, 10], ['lines', 5, 11], ['lines', 5, 12],
   ['lines', 6, 5], ['lines', 6, 6], ['lines', 6, 0], ['hair', 0, 10], ['hair', 0, 9], ['armL', 0, 0], ['armL', 0, 9],
