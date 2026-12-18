@@ -813,33 +813,17 @@ const FIG_SPHERE_SEGMENTS = [48, 32];
 const FIG_CAPSULE_SEGMENTS = [8, 32];        // cap segments, radial segments
 // Head: squashed sphere tipped forward about its centre. The hair shell's crown is at FIG_HEIGHT.
 const FIG_HEAD = { radius: 0.2, scale: [1, 0.92, 0.95], tilt: 4 };
-// Hair shell: outer and inner walls (× head radius) joined by a rounded lip. edge: where it stops at the sides and
-// back, in radians from the crown. Inside the face window (degrees wide, centred on her face) it stops at brow
-// instead, arching down toward the temples; windowSoft blends the two.
-const FIG_HAIR = { scale: 1.07, inner: 0.93, edge: 2.2, window: 110, windowSoft: 22, brow: 1.26, arch: 0.12, columns: 96, rows: 40, rimRows: 10 };
+// Hair: one piece, outer and inner walls (× head radius) joined by a rounded lip along its whole edge. Over her
+// face it stops at brow (radians from the crown), arching down toward the temples across the window (degrees wide).
+const FIG_HAIR = { scale: 1.07, inner: 0.93, window: 110, brow: 1.26, arch: 0.12, columns: 160, rows: 64, rimRows: 10 };
 // Fringe: ellipsoid wrapped around the forehead. y: above the head centre; proud: its centre past the face; tilt: her right end down.
 const FIG_BANG = { width: 0.34, height: 0.09, thickness: 0.05, y: 0.055, proud: 0.008, tilt: 12 };
-// Side hair: smooth tapered locks, each one tube swept along a spine. A lock starts inside the hair shell
-// FIG_LOCK_RISE above ear level and its rounded tip ends `length` below her chin.
-// top: [outward x, z] of the start; curve: the spine points after it, [outward x, share of the drop, z].
-// sideOffset: [outward, back], eased in over the top of the lock so a strand splits off its neighbour.
-// Widths face the camera; depthRatio: front-to-back depth as a share of width. flare: [t, extra width] bump.
-const FIG_LOCK_EAR = -0.035;                 // ear level, from the head centre
-const FIG_LOCK_RISE = 0.06;
-const FIG_LOCK_SAMPLES = [48, 24];           // rings along the spine, points around each ring
-const FIG_LOCK_CAP_RINGS = 6;                // rings in each rounded end
-const FIG_LOCK_COLLIDERS = 3;                // capsules per lock
-const FIG_LOCKS = [
-  { name: 'left', side: -1, top: [0.17, -0.02], length: 0.34, sideOffset: [0, 0],
-    curve: [[0.205, 0.15, -0.025], [0.212, 0.32, -0.03], [0.222, 0.52, -0.035], [0.212, 0.76, -0.035], [0.19, 1, -0.03]],
-    widthTop: 0.055, widthMax: 0.075, tipWidth: 0.02, depthRatio: 0.65 },
-  { name: 'left-strand', side: -1, top: [0.17, -0.02], length: 0.30, sideOffset: [0.03, 0.02],
-    curve: [[0.205, 0.15, -0.025], [0.212, 0.32, -0.03], [0.222, 0.52, -0.035], [0.212, 0.76, -0.035], [0.19, 1, -0.03]],
-    widthTop: 0.032, widthMax: 0.045, tipWidth: 0.016, depthRatio: 0.65 },
-  { name: 'right', side: 1, top: [0.17, -0.02], length: 0.30, sideOffset: [0, 0],
-    curve: [[0.21, 0.15, -0.025], [0.232, 0.3, -0.03], [0.228, 0.52, -0.035], [0.212, 0.76, -0.035], [0.19, 1, -0.03]],
-    widthTop: 0.052, widthMax: 0.07, tipWidth: 0.02, depthRatio: 0.65, flare: [0.5, 0.008] }
-];
+// Curtain: the hair below the head's equator, over her back and sides. It holds the shell's radius to the chin,
+// flares to flare × head radius by the shoulder line, then falls plumb. opening: degrees left open at the front
+// (openingSoft: the turn into the front edges); depth: front-to-back scale. hem: × H below the chin, waving by
+// wave over waves cycles; the lobe centred longAt (degrees from her face, negative toward screen left) hangs long
+// further, over longWidth degrees.
+const FIG_CURTAIN = { opening: 100, openingSoft: 8, flare: 1.12, depth: 0.9, hem: 0.12, wave: 0.02, waves: 3, long: 0.08, longAt: -135, longWidth: 100 };
 const FIG_EYE = { radius: 0.022, x: 0.07, y: -0.035, depth: 0.7, embed: 0.12, color: 0x1b3aa8 };  // y: from the head centre; embed: × radius, into the face
 const FIG_EYE_GLINT = { radius: 0.006, at: [0.35, 0.4], color: 0xffffff };                      // at: × eye radius, toward screen right and up
 const FIG_NOSE = { radius: 0.008, y: -0.062, embed: 0.2, color: 0x9fbaf5 };
@@ -864,7 +848,7 @@ const FIG_FACE_MAT = { roughness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05, t
 const FIG_RIM = { white: 0xffffff, blue: 0x8fb0ff, strength: 0.2, power: 2.5, clear: 1 };   // clear: jelly opacity over empty background
 const FIG_GLOW = { color: 0xffffff, emissive: 0xdfe8ff, intensity: 0.25, head: 0.75, torso: 0.7 };
 // head: head + hair ball radius; around: points per lathe ring in the torso hull.
-// hairShare: density of the head ball and hair locks relative to the body, as in a toy with a hollow head.
+// hairShare: density of the head ball and hair curtain relative to the body, as in a toy with a hollow head.
 // It lowers the center of mass, so her swing period matches the other charms.
 const FIG_COLLIDER = { head: 0.21, around: 16, hairShare: 0.35 };
 const FIG_SPLIT = { centerR: 0.06, wireR: 0.008, yaw: 35, caps: 12 };
@@ -905,109 +889,110 @@ const figBallPts = (c, r) => {
   return out;
 };
 
-// Hair shell around the head's unit sphere, radius R. Rows run crown → edge on the outer wall, round the lip,
-// then edge → crown on the inner wall; the seam is at the back. Normals are exact.
-function figHairShell(R) {
-  const { scale, inner, edge, window: win, windowSoft, brow, arch, columns: P, rows: N, rimRows: K } = FIG_HAIR;
-  const rOut = R * scale, rIn = R * inner, rMid = (rOut + rIn) / 2, rHalf = (rOut - rIn) / 2;
-  const half = THREE.MathUtils.degToRad(win / 2), soft = THREE.MathUtils.degToRad(windowSoft / 2);
-  const edgeAt = (phi) => {
-    const d = Math.abs(Math.atan2(Math.sin(phi - Math.PI / 2), Math.cos(phi - Math.PI / 2)));   // angle from her face
-    const w = 1 - THREE.MathUtils.smoothstep(d, half - soft, half + soft);
-    return THREE.MathUtils.lerp(edge, brow + arch * (d / half) ** 2, w);
+// Hair, crown to hem, as one closed surface. Rows run crown → edge on the outer wall, round the lip, then
+// edge → crown on the inner wall. Columns are spaced evenly along the edge, so the steep front edges get as many
+// as the hem, and the lip rounds across the edge wherever it runs. Head-centred: tipped with the head at the
+// crown, easing plumb by the chin. Returns the geometry, hull points for the curtain, and the curtain's sheet volume.
+function figHairShell({ R, H, scale: [sx, sy, sz], tilt, chinD, shoulderD }) {
+  const { scale, inner, window: win, brow, arch, columns: P, rows: N, rimRows: K } = FIG_HAIR;
+  const C = FIG_CURTAIN, d2r = THREE.MathUtils.degToRad, ss = THREE.MathUtils.smoothstep;
+  const rOut = R * scale, thick = R * (scale - inner);
+  const Ls = rOut * sy;                         // curtain drop per unit of v, matching the shell at its equator
+  const half = d2r(win / 2), open = d2r(C.opening / 2), openSoft = d2r(C.openingSoft / 2);
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const fromFace = (phi) => wrap(phi - Math.PI / 2);
+  const hemDepth = (phi) => {
+    const lobe = Math.cos(Math.PI / 2 * Math.min(1, Math.abs(wrap(fromFace(phi) - d2r(C.longAt))) / d2r(C.longWidth / 2))) ** 2;
+    return chinD + (C.hem + C.wave * Math.cos(C.waves * phi) + C.long * lobe) * H;
   };
-  const pos = [], nor = [], idx = [], W = P + 1;
-  for (let j = 0; j <= 2 * N + K; j++) {
-    for (let i = 0; i <= P; i++) {
-      const phi = -Math.PI / 2 + (i / P) * Math.PI * 2;
-      const tm = edgeAt(phi), sp = Math.sin(phi), cp = Math.cos(phi);
-      let th, r, nr, nt;
-      if (j <= N) { th = tm * j / N; r = rOut; nr = 1; nt = 0; }
-      else if (j < N + K) {
-        const s = Math.PI * (j - N) / K;
-        r = rMid + rHalf * Math.cos(s); th = tm + (rHalf / rMid) * Math.sin(s); nr = Math.cos(s); nt = Math.sin(s);
-      } else { th = tm * (2 * N + K - j) / N; r = rIn; nr = -1; nt = 0; }
-      const st = Math.sin(th), ct = Math.cos(th);
-      pos.push(-r * cp * st, r * ct, r * sp * st);
-      nor.push(nr * -cp * st + nt * -cp * ct, nr * ct - nt * st, nr * sp * st + nt * sp * ct);
+  const edgeAt = (phi) => {
+    const d = Math.abs(fromFace(phi));
+    return THREE.MathUtils.lerp(brow + arch * (d / half) ** 2, Math.PI / 2 + hemDepth(phi) / Ls, ss(d, open - openSoft, open + openSoft));
+  };
+  const axisX = new THREE.Vector3(1, 0, 0);
+  // A point on the outer wall (off = 0) or the inner wall (off = thick); v runs from the crown, past π/2 into the curtain.
+  const wall = (phi, v, off) => {
+    const cp = Math.cos(phi), sp = Math.sin(phi);
+    if (v <= Math.PI / 2) {
+      const r = rOut - off, s = Math.sin(v);
+      return new THREE.Vector3(-r * cp * s * sx, r * Math.cos(v) * sy, r * sp * s * sz).applyAxisAngle(axisX, d2r(tilt));
     }
+    const y = -(v - Math.PI / 2) * Ls, plumb = ss(-y, 0, chinD);
+    const r = rOut + (C.flare * R - rOut) * ss(-y, chinD, shoulderD) - off;
+    return new THREE.Vector3(-r * cp * sx, y, r * sp * THREE.MathUtils.lerp(sz, C.depth, plumb)).applyAxisAngle(axisX, d2r(tilt) * (1 - plumb));
+  };
+
+  // Columns at equal steps along the edge, measured in (around, down) distance.
+  const S = 4096, bPhi = new Float64Array(S + 1), bLen = new Float64Array(S + 1);
+  for (let i = 0; i <= S; i++) {
+    bPhi[i] = -Math.PI / 2 + i / S * Math.PI * 2;
+    if (i) bLen[i] = bLen[i - 1] + Math.hypot((bPhi[i] - bPhi[i - 1]) * rOut, (edgeAt(bPhi[i]) - edgeAt(bPhi[i - 1])) * Ls);
   }
-  for (let j = 0; j < 2 * N + K; j++) for (let i = 0; i < P; i++) {
-    const a = j * W + i + 1, b = j * W + i, c = (j + 1) * W + i, d = (j + 1) * W + i + 1;
-    idx.push(a, b, d, b, c, d);
+  const edges = [];
+  for (let c = 0, k = 0; c <= P; c++) {
+    const target = c / P * bLen[S];
+    while (k < S - 1 && bLen[k + 1] < target) k++;
+    const phi = bPhi[k] + (target - bLen[k]) / (bLen[k + 1] - bLen[k]) * (bPhi[k + 1] - bPhi[k]), e = edgeAt(phi);
+    edges.push({ phi, e, o: wall(phi, e, 0), i: wall(phi, e, thick) });
+  }
+  // The lip bulges across the edge, away from the hair. Column 0 is the back of the hem, where that is down.
+  for (let c = 0; c <= P; c++) {
+    const prev = edges[c === 0 ? P - 1 : c - 1].o, next = edges[c === P ? 1 : c + 1].o;
+    edges[c].t = next.clone().sub(prev).cross(edges[c].o.clone().sub(edges[c].i)).normalize();
+  }
+  if (edges[0].t.y > 0) for (const ed of edges) ed.t.negate();
+
+  const rows = 2 * N + K, W = P + 1, pos = new Float32Array((rows + 1) * W * 3), hullPts = [];
+  for (let c = 0; c <= P; c++) {
+    const { phi, e, o, i: inn, t } = edges[c];
+    const m = o.clone().add(inn).multiplyScalar(0.5), a = o.clone().sub(inn).multiplyScalar(0.5), al = a.length();
+    for (let j = 0; j <= rows; j++) {
+      let p;
+      if (j <= N) p = wall(phi, e * j / N, 0);
+      else if (j < N + K) { const s = Math.PI * (j - N) / K; p = m.clone().addScaledVector(a, Math.cos(s)).addScaledVector(t, al * Math.sin(s)); }
+      else p = wall(phi, e * (rows - j) / N, thick);
+      p.toArray(pos, (j * W + c) * 3);
+      if (c % 4 === 0 && e > Math.PI / 2 && ((j <= N && e * j / N >= Math.PI / 2 && j % 4 === 0) || (j >= N && j < N + K))) hullPts.push(p);
+    }
+    if (c % 4 === 0 && e > Math.PI / 2) hullPts.push(wall(phi, Math.PI / 2, 0));
+  }
+  const idx = [];
+  for (let j = 0; j < rows; j++) for (let c = 0; c < P; c++) {
+    const a = j * W + c + 1, b = j * W + c, cc = (j + 1) * W + c, d = (j + 1) * W + c + 1;
+    idx.push(a, b, d, b, cc, d);
   }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setIndex(idx);
-  return g;
-}
-
-// One side-hair lock: an elliptical tube swept along a Catmull-Rom spine, tapering from a flare below the ear to a
-// rounded tip. Both ends are closed with half-ellipsoid caps; the top one sits inside the head. Lengths are × H.
-// The Frenet frames' normals spin freely along a straight spine, so each ring is turned to keep its width facing the camera.
-function makeLock({ side, top, length, sideOffset, curve, widthTop, widthMax, tipWidth, depthRatio, flare = null }, { H, topY, chinY }) {
-  const [N, M] = FIG_LOCK_SAMPLES, K = FIG_LOCK_CAP_RINGS;
-  const tipY = chinY - (length - tipWidth / 2) * H;
-  const ease = (f) => THREE.MathUtils.smoothstep(f, 0, 0.3);
-  const pt = (x, f, z) => new THREE.Vector3(side * (x + sideOffset[0] * ease(f)) * H,
-    THREE.MathUtils.lerp(topY, tipY, f), (z - sideOffset[1] * ease(f)) * H);
-  const spine = new THREE.CatmullRomCurve3([pt(top[0], 0, top[1]), ...curve.map(([x, f, z]) => pt(x, f, z))], false, 'centripetal');
-  const width = (t) => {
-    let w = t < 0.25
-      ? THREE.MathUtils.lerp(widthTop, widthMax, THREE.MathUtils.smoothstep(t, 0, 0.25))
-      : tipWidth + (widthMax - tipWidth) * (1 - ((t - 0.25) / 0.75) ** 2);
-    if (flare) w += flare[1] * Math.exp(-(((t - flare[0]) / 0.12) ** 2));
-    return w * H;
-  };
-  const frames = spine.computeFrenetFrames(N - 1, false);
-  const zUp = new THREE.Vector3(0, 0, 1);
-  const pos = [], idx = [];
-  const ring = (c, T, w) => {
-    const D = zUp.clone().addScaledVector(T, -zUp.dot(T)).normalize();   // depth axis, toward the camera
-    const W = new THREE.Vector3().crossVectors(D, T).normalize();         // width axis
-    for (let j = 0; j < M; j++) {
-      const a = j / M * Math.PI * 2;
-      pos.push(...c.clone().addScaledVector(W, w / 2 * Math.cos(a)).addScaledVector(D, w * depthRatio / 2 * Math.sin(a)).toArray());
-    }
-  };
-  const cap = (c, T, w, dir, rings) => rings.map(k => {
-    const b = k / K * Math.PI / 2;
-    return () => ring(c.clone().addScaledVector(T, dir * w / 2 * Math.sin(b)), T, w * Math.cos(b));
-  });
-  const t0 = frames.tangents[0], t1 = frames.tangents[N - 1];
-  const c0 = spine.getPointAt(0), c1 = spine.getPointAt(1), w0 = width(0), w1 = width(1);
-  pos.push(...c0.clone().addScaledVector(t0, -w0 / 2).toArray());        // top apex
-  const rings = [
-    ...cap(c0, t0, w0, -1, Array.from({ length: K - 1 }, (_, i) => K - 1 - i)),
-    ...Array.from({ length: N }, (_, i) => () => ring(spine.getPointAt(i / (N - 1)), frames.tangents[i], width(i / (N - 1)))),
-    ...cap(c1, t1, w1, 1, Array.from({ length: K - 1 }, (_, i) => i + 1))
-  ];
-  rings.forEach(make => make());
-  pos.push(...c1.clone().addScaledVector(t1, w1 / 2).toArray());         // tip apex
-  const nr = rings.length, start = 0, end = 1 + nr * M, at = (r, j) => 1 + r * M + (j % M);
-  for (let j = 0; j < M; j++) idx.push(start, at(0, j + 1), at(0, j));
-  for (let r = 0; r < nr - 1; r++) for (let j = 0; j < M; j++) {
-    const a = at(r, j), b = at(r, j + 1), c = at(r + 1, j), d = at(r + 1, j + 1);
-    idx.push(a, b, c, b, d, c);
+  g.computeVertexNormals();
+  // The crown poles and the back seam repeat a position; share one normal there so they shade smoothly.
+  const nrm = g.attributes.normal, same = new Map();
+  for (let v = 0; v < pos.length / 3; v++) {
+    const key = `${Math.round(pos[v * 3] * 1e6)},${Math.round(pos[v * 3 + 1] * 1e6)},${Math.round(pos[v * 3 + 2] * 1e6)}`;
+    if (!same.has(key)) same.set(key, []);
+    same.get(key).push(v);
   }
-  for (let j = 0; j < M; j++) idx.push(at(nr - 1, j), at(nr - 1, j + 1), end);
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geometry.setIndex(idx);
-  geometry.computeVertexNormals();
-
-  // Capsules along the spine, each as wide as the widest part of its stretch.
-  const capsules = [];
-  for (let s = 0; s < FIG_LOCK_COLLIDERS; s++) {
-    const ta = s / FIG_LOCK_COLLIDERS, tb = (s + 1) / FIG_LOCK_COLLIDERS;
-    const a = spine.getPointAt(ta), b = spine.getPointAt(tb), axis = b.clone().sub(a);
-    let wMax = 0;
-    for (let i = 0; i <= 8; i++) wMax = Math.max(wMax, width(THREE.MathUtils.lerp(ta, tb, i / 8)));
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.clone().normalize());
-    capsules.push({ half: axis.length() / 2, r: wMax / 2, at: a.add(b).multiplyScalar(0.5).toArray(), rot: { x: q.x, y: q.y, z: q.z, w: q.w } });
+  const n = new THREE.Vector3(), nv = new THREE.Vector3();
+  for (const vs of same.values()) {
+    if (vs.length < 2) continue;
+    n.set(0, 0, 0);
+    for (const v of vs) n.add(nv.fromBufferAttribute(nrm, v));
+    n.normalize();
+    for (const v of vs) nrm.setXYZ(v, n.x, n.y, n.z);
   }
-  return { geometry, capsules, tip: c1.clone().addScaledVector(t1, w1 / 2) };
+  // Curtain sheet volume: outer wall area below the equator × wall thickness.
+  let area = 0;
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), Cc = new THREE.Vector3();
+  for (let j = 0; j < N; j++) for (let c = 0; c < P; c++) {
+    const q = [j * W + c, j * W + c + 1, (j + 1) * W + c + 1, (j + 1) * W + c];
+    A.fromArray(pos, q[0] * 3); B.fromArray(pos, q[1] * 3); Cc.fromArray(pos, q[2] * 3);
+    if (A.y + B.y + Cc.y >= 0) continue;
+    area += B.clone().sub(A).cross(Cc.clone().sub(A)).length() / 2;
+    B.fromArray(pos, q[3] * 3);
+    area += Cc.clone().sub(A).cross(B.clone().sub(A)).length() / 2;
+  }
+  const hemYs = edges.filter(ed => ed.e > Math.PI / 2).map(ed => ed.o.y);
+  return { geometry: g, hullPts, sheetVolume: area * thick, hem: [Math.min(...hemYs), Math.max(...hemYs)] };
 }
 
 function buildFigurine() {
@@ -1026,7 +1011,9 @@ function buildFigurine() {
   const faceZ = (x, y) => R * hsz * Math.sqrt(Math.max(0, 1 - (x / (R * hsx)) ** 2 - (y / (R * hsy)) ** 2));
   white.push(figBake(figSphere(R), inHead([0, 0, 0], [0, 0, 0], FIG_HEAD.scale), FIG_WHITE));
   glow.push(figBake(figSphere(R * FIG_GLOW.head), inHead([0, 0, 0], [0, 0, 0], FIG_HEAD.scale)));
-  blue.push(figBake(figHairShell(R), inHead([0, 0, 0], [0, 0, 0], FIG_HEAD.scale)));
+  const chinD = R * hsy, shoulderD = headY - FIG_ARM.shoulder[1] * H;
+  const hair = figHairShell({ R, H, scale: FIG_HEAD.scale, tilt: FIG_HEAD.tilt, chinD, shoulderD });
+  blue.push(figBake(hair.geometry, figMatrix([0, headY, 0])));
 
   // Fringe: an ellipsoid bent around the forehead about the head's vertical axis, then tipped down at her right.
   const by = FIG_BANG.y * H, bangR = faceZ(0, by) + FIG_BANG.proud * H;
@@ -1055,11 +1042,6 @@ function buildFigurine() {
   }
   const nr = FIG_NOSE.radius * H, ny = FIG_NOSE.y * H;
   face.push(figBake(figSphere(nr), inHead([0, ny, faceZ(0, ny) - FIG_NOSE.embed * nr]), FIG_NOSE.color));
-
-  // Side hair: smooth locks from inside the shell, falling past her shoulders.
-  const lockFrame = { H, topY: headY + (FIG_LOCK_EAR + FIG_LOCK_RISE) * H, chinY: headY - R * hsy };
-  const locks = FIG_LOCKS.map(L => ({ name: L.name, ...makeLock(L, lockFrame) }));
-  for (const lock of locks) blue.push(lock.geometry);
 
   // Collar: flattened ring around the neck with a soft V at the front.
   const collar = new THREE.TorusGeometry(FIG_COLLAR.radius * H, FIG_COLLAR.tube * H, 24, 96);
@@ -1140,7 +1122,7 @@ function buildFigurine() {
     return { x, y: hoopY, z, shift: { x: x - top.x, z: z - top.z } };
   }
 
-  // Colliders: a ball for the head and hair, one hull for body, collar and arms, one per leg with its shoe, a ball per bead.
+  // Colliders: a ball for the head, one hull for the hair curtain, one for body, collar and arms, one per leg with its shoe.
   const hairShare = FIG_COLLIDER.hairShare;
   const colliders = [{ kind: 'ball', r: FIG_COLLIDER.head * H, at: [0, headY, 0], share: hairShare }];
   const torsoPts = [];
@@ -1161,7 +1143,33 @@ function buildFigurine() {
     for (let i = 0; i < shoe.length; i += 3) shoePts.push(...new THREE.Vector3(shoe[i], shoe[i + 1], shoe[i + 2]).applyMatrix4(leg.shoeM).toArray());
     colliders.push({ kind: 'hull', pts: [...figBallPts(new THREE.Vector3(leg.x, leg.y0, 0), lr), ...figBallPts(new THREE.Vector3(leg.x, leg.y1, 0), lr), ...shoePts] });
   }
-  for (const lock of locks) for (const c of lock.capsules) colliders.push({ kind: 'capsule', ...c, share: hairShare });
+  colliders.push({ kind: 'hull', pts: hair.hullPts.flatMap(p => [p.x, p.y + headY, p.z]), share: hairShare, sheetVolume: hair.sheetVolume });
+
+  // Hair clearance from the collar, body and arms below her chin. Lower bounds: squashed shapes count at their thinnest.
+  const hp = hair.geometry.attributes.position, p = new THREE.Vector3(), q = new THREE.Vector3();
+  const torsoR = (y) => {
+    for (let i = 1; i < profile.length; i++) if (profile[i].y >= y && profile[i - 1].y <= y) {
+      const a = profile[i - 1], b = profile[i];
+      return a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y || 1);
+    }
+    return null;
+  };
+  const segDist = (a, b) => {
+    const ab = b.clone().sub(a), t = THREE.MathUtils.clamp(q.copy(p).sub(a).dot(ab) / ab.lengthSq(), 0, 1);
+    return p.distanceTo(q.copy(a).addScaledVector(ab, t));
+  };
+  let clearance = { d: Infinity, part: '' };
+  for (let v = 0; v < hp.count; v++) {
+    p.fromBufferAttribute(hp, v);
+    if (p.y > headY - chinD + 0.02 * H) continue;
+    const rho = Math.hypot(p.x, p.z / FIG_TORSO.depth), tr = torsoR(p.y);
+    const near = [
+      ['torso', tr === null ? Infinity : (rho - tr) * FIG_TORSO.depth],
+      ['collar', (Math.hypot(rho - FIG_COLLAR.radius * H, (p.y - FIG_COLLAR.y * H) / FIG_COLLAR.flatten) - FIG_COLLAR.tube * H) * Math.min(FIG_TORSO.depth, FIG_COLLAR.flatten)],
+      ...arms.flatMap((a, i) => [[`arm${i}`, segDist(a.S, a.end) - FIG_ARM.radius * H], [`hand${i}`, p.distanceTo(a.end) - FIG_ARM.hand * H]])
+    ];
+    for (const [part, d] of near) if (d < clearance.d) clearance = { d, part };
+  }
 
   const box = new THREE.Box3().setFromObject(group), size = box.getSize(new THREE.Vector3());
   const r4 = v => +v.toFixed(4);
@@ -1174,8 +1182,9 @@ function buildFigurine() {
       shoes: [0, r4(2 * FIG_SHOE.radii[1] * H)], legs: [r4(FIG_LEG.bottom * H), r4(FIG_TORSO.profile[0][1] * H)],
       torso: [r4(FIG_TORSO.profile[0][1] * H), r4(headY - R * hsy)], head: [r4(headY - R * hsy), r4(top.y)]
     },
-    headY: r4(headY), lockTips: Object.fromEntries(locks.map(l => [l.name, l.tip.toArray().map(r4)])),
-    chinY: r4(lockFrame.chinY), meshes: group.children.length, tris, colliders: colliders.length
+    headY: r4(headY), chinY: r4(headY - chinD), hem: hair.hem.map(y => r4(y + headY)),
+    hairClearanceH: { d: r4(clearance.d / H), part: clearance.part }, hairTris: hair.geometry.index.count / 3,
+    curtainSheetVolume: +hair.sheetVolume.toExponential(3), meshes: group.children.length, tris, colliders: colliders.length
   };
   return { group, colliders, centerHoopOver };
 }
@@ -2746,9 +2755,15 @@ function spawnFigurine(c, att) {
   if (body.setSoftCcdPrediction) body.setSoftCcdPrediction(FIG_SOFT_CCD);
   const shape = (d) => {
     if (d.kind === 'ball') return RAPIER.ColliderDesc.ball(d.r).setTranslation(...d.at);
-    if (d.kind === 'capsule') return RAPIER.ColliderDesc.capsule(d.half, d.r).setTranslation(...d.at).setRotation(d.rot);
     return RAPIER.ColliderDesc.roundConvexHull(new Float32Array(d.pts), FIG_MARGIN);
   };
+  // The curtain's hull is mostly air between the hair and her body: weigh it as the sheet it wraps.
+  for (const d of fig.colliders) if (d.sheetVolume) {
+    const p = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
+    world.createCollider(shape(d).setDensity(1), p);
+    d.share = (d.share ?? 1) * d.sheetVolume / p.mass();
+    world.removeRigidBody(p);
+  }
   const colDesc = (d, density) => shape(d)
     .setDensity(density * (d.share ?? 1)).setFriction(0.4).setRestitution(CFG.restitution).setCollisionGroups(G_FIG);
   const probe = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
