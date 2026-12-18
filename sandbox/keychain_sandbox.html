@@ -50,6 +50,7 @@ import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const NAME_SCALE = 0.75; // uniform scale of the Elaine letters. 1 = the original 1.3× key length
+const NAME_BLUE = 0x1A52D4;                  // the letters and their loop; the key's printed accents use it too
 const LOOP_R = 0.034;     // blue loop centerline radius, world meters
 const LOOP_TUBE = 0.013;  // blue loop wire radius. Hole inner radius is LOOP_R - LOOP_TUBE
 
@@ -97,7 +98,7 @@ const CFG = {
   zSpring: 5,              // pulls everything toward the z=0 plane (keeps it camera-facing)
   cursorR: 0.20,           // size of the invisible cursor collider
   cursorLerp: 0.35,        // how snappy the cursor collider follows the mouse
-  solverIters: 12,
+  solverIters: 32,           // 16 let the key's fine chain stretch past 0.004 under a drag
   restitution: 0.0,        // bounciness of charm-vs-charm hits
   ringFacing: 25,          // soft pull keeping the ring facing the camera (hard-locking its axes made the solver explode)
   ringMass: 0.06,          // real ring inertia: a thin hoop is much harder to spin than the little ball collider implies
@@ -106,7 +107,7 @@ const CFG = {
   maxAngVel: 7,            // rad/s cap: stops light parts from fluttering/spinning like crazy
   maxLinVel: 5,            // m/s cap
   calm: 4.0,               // damping multiplier (live slider). Higher = less jiggle. 1 = floaty/jiggly, 4 = settles in ~3 s, 6 = syrupy
-  substeps: 2              // physics substeps per 60 fps frame: keeps joints tight
+  substeps: 3              // physics substeps per 60 fps frame: keeps joints tight, including the key's fine chain
 };
 Object.assign(CFG, window.__CFG_OVERRIDE || {});   // test hook
 const STEP = 1 / CFG.fps;
@@ -1642,10 +1643,10 @@ const KEY_BEVEL = 0.008;                // bevel size and thickness
 const KEY_BEVEL_SEGMENTS = 3;
 const KEY_DECAL_LIFT = 0.0015;          // printed layer sits this far off each face
 const KEY_DECAL_PX = 2048;              // decal canvas height in pixels
-const ACCENT_RED = '#D9442F';           // swap for '#840808' if it clashes
-const KEY_OUTLINE_INSET = 0.02;         // red head outline, measured in from the visible edge
+const KEY_ACCENT = '#' + NAME_BLUE.toString(16).padStart(6, '0');   // printed accents: the name charm's blue
+const KEY_OUTLINE_INSET = 0.02;         // head outline, measured in from the visible edge
 const KEY_OUTLINE_STROKE = 0.006;
-const KEY_PRINT_ENV = 0.6;              // env light on the ink; tuned so the lit front reads close to ACCENT_RED
+const KEY_PRINT_ENV = 0.6;              // env light on the ink
 const CAT_BODY = 0xf1ecea;
 const CAT_INNER_EAR = 0xf2b9bd;
 const CAT_EYE = 0x3a8fe0;
@@ -1733,7 +1734,7 @@ function makeKeyDecals(k) {
   bg.globalCompositeOperation = 'destination-out';
   bg.drawImage(insetRegion(KEY_OUTLINE_INSET - edge + KEY_OUTLINE_STROKE), 0, 0);
   bg.globalCompositeOperation = 'source-in';
-  bg.fillStyle = ACCENT_RED;
+  bg.fillStyle = KEY_ACCENT;
   bg.fillRect(0, 0, Wpx, H);
   ctx.drawImage(band, 0, 0);
 
@@ -1746,7 +1747,7 @@ function makeKeyDecals(k) {
   uv.needsUpdate = true;
   const mat = new THREE.MeshStandardMaterial({
     map: tex, transparent: true, roughness: 0.4, metalness: 0, depthWrite: false,
-    toneMapped: false,                          // ACES turned #D9442F salmon; ink keeps its printed colour
+    toneMapped: false,                          // ink keeps its printed colour under ACES
     envMap: scene.environment, envMapIntensity: KEY_PRINT_ENV,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
   });
@@ -2131,6 +2132,11 @@ function buildKey() {
 }
 
 const NAME_TEXT = 'Elaine';
+// Letter extrusion, × the cap height of the "E". Depth is the straight part; the bevels add to it on both faces.
+const NAME_OLD_DEPTH = 0.28;                 // font units at size 1, before this change
+const NAME_DEPTH_RATIO = 0.5;
+const NAME_BEVEL = { size: 0.01, thickness: 0.012, segments: 3 };
+const NAME_MASS = 0.02214;                   // letters' mass before the thickening; density is rescaled to keep it
 const CAPSULE_VOL = Math.PI * 0.09 * 0.09 * 0.30 + (4 / 3) * Math.PI * 0.09 ** 3;
 let nameFont = null;
 let _nameBuilt = null;
@@ -2149,12 +2155,17 @@ async function loadNameFont() {
 }
 function buildNameCharm() {
   const mat = new THREE.MeshPhysicalMaterial({
-    color: 0x1A52D4, roughness: 0.28, metalness: 0,
+    color: NAME_BLUE, roughness: 0.28, metalness: 0,
     clearcoat: 1, clearcoatRoughness: 0.12, envMapIntensity: 1
   });
+  const capGeo = new TextGeometry('E', { font: nameFont, size: 1, depth: 0, curveSegments: 8, bevelEnabled: false });
+  capGeo.computeBoundingBox();
+  const capFont = capGeo.boundingBox.max.y - capGeo.boundingBox.min.y;   // cap height, font units at size 1
+  capGeo.dispose();
   const textOpts = {
-    font: nameFont, size: 1, depth: 0.28, curveSegments: 16,
-    bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.07, bevelOffset: 0, bevelSegments: 6
+    font: nameFont, size: 1, depth: NAME_DEPTH_RATIO * capFont, curveSegments: 16,
+    bevelEnabled: true, bevelThickness: NAME_BEVEL.thickness * capFont, bevelSize: NAME_BEVEL.size * capFont, bevelOffset: 0,
+    bevelSegments: NAME_BEVEL.segments
   };
   const geo = new TextGeometry(NAME_TEXT, textOpts);
   geo.computeBoundingBox();
@@ -2241,11 +2252,8 @@ function buildNameCharm() {
   const bw = textBox.max.x - textBox.min.x;
   const bd = textBox.max.z - textBox.min.z;
   const heightBefore = letterLen * baseScale * 0.85; // the previous NAME_SCALE
-  root.userData.massTarget = 3 * bw * len * bd; // the mass the old full-word boxes had at density 3
-  const capGeo = new TextGeometry('E', { ...textOpts, curveSegments: 8, bevelSegments: 3 });
-  capGeo.computeBoundingBox();
-  const capH = capGeo.boundingBox.max.y - capGeo.boundingBox.min.y;
-  capGeo.dispose();
+  root.userData.massTarget = NAME_MASS;
+  const capH = capFont * scale;
   const pos = geo.attributes.position;
   const samples = [];
   for (let i = 0; i < pos.count; i += 2) {
@@ -2273,11 +2281,18 @@ function buildNameCharm() {
     nameScale: NAME_SCALE,
     font: 'Pacifico',
     stroke: +stroke.toFixed(3),
-    capH: +capH.toFixed(3),
-    strokeOverCap: +(stroke / capH).toFixed(3),
+    capH: +capH.toFixed(4),
+    strokeOverCap: +(stroke / capFont).toFixed(3),
+    depth: {
+      oldFont: NAME_OLD_DEPTH, newFont: +textOpts.depth.toFixed(4), oldWorld: +(NAME_OLD_DEPTH * scale).toFixed(4),
+      newWorld: +(textOpts.depth * scale).toFixed(4), thicknessWorld: +bd.toFixed(4),
+      bevelSize: +(textOpts.bevelSize * scale).toFixed(4), bevelThickness: +(textOpts.bevelThickness * scale).toFixed(4),
+      depthOverCap: +(textOpts.depth / capFont).toFixed(3)
+    },
     bars
   };
   console.log('name charm height before', layout.heightBefore, 'after', layout.heightAfter, 'letter/key', layout.ratio, 'NAME_SCALE', NAME_SCALE);
+  console.log('name depth', JSON.stringify({ capHeight: layout.capH, ...layout.depth }));
   root.userData.layout = layout;
   const colliders = (RA) => bars.map(b => RA.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z));
   return { group: root, colliders };
@@ -2294,7 +2309,7 @@ const CHARMS = [
     build() { return makeName().group; },
     collider(RA) { return makeName().colliders(RA); } },
 
-  { name: 'key', links: 6, angle: 36, z: -0.32, anchorY: 0, jointY: 0,
+  { name: 'key', chainStyle: 'keychain', links: 6, angle: 36, z: -0.32, anchorY: 0, jointY: 0,
     build() { return makeKey().group; },
     collider(RA) { return makeKey().colliders(RA); } },
 
@@ -2309,16 +2324,18 @@ world.timestep = STEP / CFG.substeps;
 try { world.integrationParameters.numSolverIterations = CFG.solverIters; } catch (e) {}
 
 // collision groups: (membership << 16) | filter
-const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040);  // charms hit charms, the bow, earbuds, cursor, the egg, its bead loop, and the name split ring
-const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040);   // bow hits other charms + cursor, not its own cords or buds
-const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040);   // earbuds, remote, cords: other charms + cursor, not each other or the bow
-const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020 | 0x0040);
-const G_EGG    = (0x0020 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040);    // egg hits other charms, not its own beads
-const G_EGGCHAIN = (0x0010 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040);  // beads and split ring: other charms, not each other or the egg
-const G_NAME   = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020); // letters: every charm, but not their own split ring
-const G_NAMERING = (0x0040 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0080 | 0x0100); // split ring hits other charms and their chain links, not the main ring or the letters
+const G_CHARM  = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0400 | 0x0800);  // charms hit charms, the bow, earbuds, cursor, the egg, its bead loop, the name split ring, and the key with its chain
+const G_BOW    = (0x0002 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040 | 0x0400 | 0x0800);   // bow hits other charms + cursor, not its own cords or buds
+const G_BUD    = (0x0008 << 16) | (0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040 | 0x0400 | 0x0800);   // earbuds, remote, cords: other charms + cursor, not each other or the bow
+const G_CURSOR = (0x0004 << 16) | (0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0400 | 0x0800);
+const G_EGG    = (0x0020 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040 | 0x0400 | 0x0800);    // egg hits other charms, not its own beads
+const G_EGGCHAIN = (0x0010 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040 | 0x0400 | 0x0800);  // beads and split ring: other charms, not each other or the egg
+const G_NAME   = (0x0001 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0400 | 0x0800); // letters: every charm, but not their own split ring
+const G_NAMERING = (0x0040 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0080 | 0x0100 | 0x0400 | 0x0800); // split ring hits other charms and their chain links, not the main ring or the letters
 const G_LINK   = (0x0080 << 16) | 0x0040 | 0x0200;    // chain links: the name split ring and the figurine
-const G_FIG    = ((0x0001 | 0x0200) << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080); // figurine: charms and chain links, not its own split ring
+const G_FIG    = ((0x0001 | 0x0200) << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0400 | 0x0800); // figurine: charms and chain links, not its own split ring
+const G_KEYCHAIN = (0x0400 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0200); // key chain links and jump rings: other charms' bodies, not each other or the key
+const G_KEY    = (0x0800 << 16) | (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040);  // key: other charms' bodies, not its own chain
 const G_FIGRING = (0x0100 << 16) | 0x0040;            // figurine split ring: only the name split ring, like the jump rings it replaces
 const G_NONE   = 0x00000000;                           // main ring: mass only, no contacts
 
@@ -2741,6 +2758,131 @@ function spawnNameRing(c, att) {
     letterDensity: +letterDensity.toFixed(2), ratio: +ratio.toFixed(2)
   });
 }
+// Key chain: a fine cable chain between two tiny jump rings. Link sizes are the hole inside each link.
+// links: chosen at spawn so the key hangs where the old six-link chain hung it. jumpSeat: air kept between the
+// top ring's wire and the main ring's, as on the Tamagotchi's ring. linkShare: least mass of a link or jump ring,
+// as a share of the key's mass. The old chain's links were heavier than the key, so the key keeps their density.
+const KEY_CHAIN = {
+  links: 14, wire: 0.006, innerLen: 0.038, innerWid: 0.018, colR: 0.008,
+  jumpR: 0.045, jumpWire: 0.008, jumpSeat: 0.0038, jumpCaps: 12,
+  linkShare: 1 / 6, linkDamp: [0.4, 0.5], density: 130
+};
+let keyChainMeta = null;
+// Stadium outline of a link's wire centreline: straight sides along Y, round ends.
+function cableLinkPoint(t, halfW, straight) {
+  const arc = Math.PI * halfW, len = 2 * straight + 2 * arc;
+  let s = t * len;
+  if (s < straight) return [halfW, -straight / 2 + s];
+  s -= straight;
+  if (s < arc) { const a = s / halfW; return [halfW * Math.cos(a), straight / 2 + halfW * Math.sin(a)]; }
+  s -= arc;
+  if (s < straight) return [-halfW, straight / 2 - s];
+  s -= straight;
+  const a = Math.PI + s / halfW;
+  return [halfW * Math.cos(a), -straight / 2 + halfW * Math.sin(a)];
+}
+function makeCableLinkGeometry() {
+  const halfW = KEY_CHAIN.innerWid / 2 + KEY_CHAIN.wire, straight = KEY_CHAIN.innerLen - KEY_CHAIN.innerWid;
+  class Outline extends THREE.Curve { getPoint(t, target = new THREE.Vector3()) { const [x, y] = cableLinkPoint(t, halfW, straight); return target.set(x, y, 0); } }
+  return new THREE.TubeGeometry(new Outline(), 48, KEY_CHAIN.wire, 8, true);
+}
+function spawnKeyChain(c, att) {
+  const K = KEY_CHAIN, jumpIn = K.jumpR - K.jumpWire;
+  // Joint offsets along each piece, top to bottom.
+  const topA = jumpIn - RING_TUBE - K.jumpSeat, topB = -(jumpIn - K.wire);      // main-ring wire above, first link's wire below
+  const half = K.innerLen / 2;                                                   // link joints at the ends of its hole
+  const keyWire = (0.09 * makeKey().group.userData.restyle.sc - 0.011 * 1.15) / 2;   // half the key eyelet's rim
+  const botA = jumpIn - K.wire, botB = -(jumpIn - keyWire);
+  const oldLen = threadOff + (c.links - 1) * CFG.linkLen + CFG.linkLen / 2 + c.anchorY;
+  const fixed = topA - topB + botA - botB + c.anchorY;
+  let n = K.links;
+  while (n > 2 && Math.abs(fixed + (n - 1) * K.innerLen - oldLen) > Math.abs(fixed + (n - 2) * K.innerLen - oldLen)) n--;
+  const run = fixed + (n - 1) * K.innerLen;
+  const phi = Math.asin(THREE.MathUtils.clamp(c.z / run, -0.5, 0.5));
+  _q.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi)));
+  const qd = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
+  const down = new THREE.Vector3(0, -Math.cos(phi), Math.sin(phi));
+  const attach = new THREE.Vector3(att.x, ringCY + att.y, 0);
+  const chainBodies = [], chainJoints = [];
+  const link2 = (b1, a1, b2, a2) => { joint(b1, a1, b2, a2); chainJoints.push([b1, a1, b2, a2]); };
+
+  // Jump ring: capsules round the wire, yawed open toward the camera like the Tamagotchi's.
+  const yaw = THREE.MathUtils.degToRad(34);
+  const yAxis = down.clone().negate();
+  const tangent = new THREE.Vector3(1, 0, 0).sub(yAxis.clone().multiplyScalar(yAxis.x)).normalize();
+  const towardCam = new THREE.Vector3().crossVectors(tangent, yAxis).normalize();
+  const holeAxis = tangent.clone().multiplyScalar(Math.cos(yaw)).addScaledVector(towardCam, Math.sin(yaw)).normalize();
+  const qRing = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(holeAxis, yAxis, new THREE.Vector3().crossVectors(holeAxis, yAxis).normalize()));
+  const jumpRing = (name, centre) => {
+    const b = dyn(centre.x, centre.y, centre.z, K.linkDamp);
+    b.setRotation({ x: qRing.x, y: qRing.y, z: qRing.z, w: qRing.w }, true);
+    if (b.enableCcd) b.enableCcd(true);
+    const hh = Math.PI * K.jumpR / K.jumpCaps - K.jumpWire * 0.5;
+    for (let i = 0; i < K.jumpCaps; i++) {
+      const a = (i + 0.5) / K.jumpCaps * Math.PI * 2;
+      const qCap = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-Math.sin(a), Math.cos(a), 0));
+      world.createCollider(RAPIER.ColliderDesc.capsule(Math.max(hh, 0.002), K.jumpWire + 0.002)
+        .setTranslation(Math.cos(a) * K.jumpR, Math.sin(a) * K.jumpR, 0).setRotation({ x: qCap.x, y: qCap.y, z: qCap.z, w: qCap.w })
+        .setDensity(K.density).setFriction(0.4).setRestitution(0).setCollisionGroups(G_KEYCHAIN), b);
+    }
+    const mesh = new THREE.Mesh(makeSplitRingGeometry(K.jumpR, K.jumpWire), M.chrome);
+    mesh.name = name;
+    addPart(name, b, mesh, c.z);
+    chainBodies.push(b);
+    return b;
+  };
+  const at = (from, d) => from.clone().addScaledVector(down, d);
+
+  const topPos = at(attach, topA);
+  const top = jumpRing(`${c.name}_jumpTop`, topPos);
+  link2(ringBody, att, top, { x: 0, y: topA, z: 0 });
+
+  const linkGeo = [makeCableLinkGeometry(), makeCableLinkGeometry().rotateY(Math.PI / 2)];
+  const sideHalf = K.innerWid / 2 + K.wire, sideLen = K.innerLen - K.innerWid;
+  let prev = top, prevAnchor = { x: 0, y: topB, z: 0 };
+  let P = at(topPos, -topB);                                                      // first link's top joint
+  for (let i = 0; i < n; i++) {
+    const centre = at(P, half);
+    const lb = dyn(centre.x, centre.y, centre.z, K.linkDamp);
+    const twist = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), i % 2 ? Math.PI / 2 : 0);
+    const ql = _q.clone().multiply(twist);
+    lb.setRotation({ x: ql.x, y: ql.y, z: ql.z, w: ql.w }, true);
+    if (lb.enableCcd) lb.enableCcd(true);
+    for (const sx of [-1, 1]) world.createCollider(RAPIER.ColliderDesc.capsule(sideLen / 2, K.colR)
+      .setTranslation(sx * sideHalf, 0, 0).setDensity(K.density).setFriction(0.4).setRestitution(0).setCollisionGroups(G_KEYCHAIN), lb);
+    link2(prev, prevAnchor, lb, { x: 0, y: half, z: 0 });
+    addPart(`${c.name}_l${i}`, lb, new THREE.Mesh(linkGeo[i % 2], M.chrome), c.z);
+    chainBodies.push(lb);
+    prev = lb; prevAnchor = { x: 0, y: -half, z: 0 };
+    P = at(centre, half);
+  }
+
+  const botPos = at(P, botA);
+  const bot = jumpRing(`${c.name}_jumpBot`, botPos);
+  link2(prev, prevAnchor, bot, { x: 0, y: botA, z: 0 });
+
+  const kb = dyn(botPos.x, botPos.y, botPos.z, c.damp ?? CFG.charmDamp);
+  kb.setTranslation(at(botPos, -botB), true);
+  for (const desc of c.collider(RAPIER)) {
+    world.createCollider(desc.setDensity(c.density ?? 3).setFriction(0.4).setCollisionGroups(G_KEY).setRestitution(CFG.restitution), kb);
+  }
+  link2(bot, { x: 0, y: botB, z: 0 }, kb, { x: 0, y: 0, z: 0 });
+  addPart(c.name, kb, c.build(), c.z);
+
+  // Tiny pieces get a floor under their mass, so no two neighbours differ by more than 10:1.
+  const floor = K.linkShare * kb.mass();
+  for (const b of chainBodies) if (b.mass() < floor) b.setAdditionalMass(floor - b.mass(), true);
+  const masses = chainBodies.map(b => b.mass());
+  keyChainMeta = {
+    links: n, askedLinks: K.links, oldLen: +oldLen.toFixed(4), newLen: +run.toFixed(4),
+    keyMass: +kb.mass().toFixed(5), floor: +floor.toFixed(5),
+    linkMass: +masses[1].toFixed(5), jumpMass: +masses[0].toFixed(5),
+    ratios: { ringToJump: +(ringBody.mass() / masses[0]).toFixed(2), jumpToLink: +(masses[0] / masses[1]).toFixed(2), jumpToKey: +(masses[masses.length - 1] / kb.mass()).toFixed(2) },
+    bodies: chainBodies.map(b => b.handle), key: kb.handle, joints: chainJoints
+  };
+  console.log('key chain', JSON.stringify({ ...keyChainMeta, bodies: undefined, joints: undefined, key: undefined }));
+}
+
 // Figurine: one rigid body on a small split ring. The ring threads the main ring and the loop on her head.
 let figureMeta = null, figureRelease = null;
 function spawnFigurine(c, att) {
@@ -2843,6 +2985,7 @@ for (const c of CHARMS) {
   if (c.chainStyle === 'beadloop') { spawnEggLoop(c, att); continue; }
   if (c.chainStyle === 'splitring') { spawnNameRing(c, att); continue; }
   if (c.chainStyle === 'figurine') { spawnFigurine(c, att); continue; }
+  if (c.chainStyle === 'keychain') { spawnKeyChain(c, att); continue; }
   // Tilt the whole chain a few degrees toward its depth target so charms start separated in z
   const linkLen = c.link ? c.link.len : CFG.linkLen;
   const half = linkLen / 2;
@@ -3171,7 +3314,7 @@ renderer.setAnimationLoop(now => {
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, get figure() { return figureMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, get figure() { return figureMeta; }, get keyChain() { return keyChainMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
