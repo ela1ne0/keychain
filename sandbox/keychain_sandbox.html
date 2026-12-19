@@ -2188,14 +2188,14 @@ function makeStarGlintTexture() {
   c.width = c.height = 256;
   const g = c.getContext('2d');
   g.clearRect(0, 0, 256, 256);
-  const ray = (angle, len, halfW) => {
+  const ray = (angle, len, halfW, fill) => {
     g.save();
     g.translate(128, 128);
     g.rotate(angle);
     const grad = g.createLinearGradient(0, 0, len, 0);
-    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
-    grad.addColorStop(0.35, 'rgba(255,255,255,0.45)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    grad.addColorStop(0, fill[0]);
+    grad.addColorStop(0.4, fill[1]);
+    grad.addColorStop(1, fill[2]);
     g.fillStyle = grad;
     g.beginPath();
     g.moveTo(0, -halfW);
@@ -2205,14 +2205,23 @@ function makeStarGlintTexture() {
     g.fill();
     g.restore();
   };
-  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 126, 3.2);
-  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 45, 2.2);
-  const core = g.createRadialGradient(128, 128, 0, 128, 128, 16);
+  const edge = ['rgba(150,162,186,0.55)', 'rgba(150,162,186,0.22)', 'rgba(150,162,186,0)'];
+  const white = ['rgba(255,255,255,1)', 'rgba(255,255,255,0.7)', 'rgba(255,255,255,0)'];
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 126, 5.2, edge);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 45, 3.6, edge);
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 126, 2.4, white);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 45, 1.6, white);
+  const halo = g.createRadialGradient(128, 128, 0, 128, 128, 22);
+  halo.addColorStop(0, 'rgba(150,162,186,0.45)');
+  halo.addColorStop(1, 'rgba(150,162,186,0)');
+  g.fillStyle = halo;
+  g.beginPath(); g.arc(128, 128, 22, 0, Math.PI * 2); g.fill();
+  const core = g.createRadialGradient(128, 128, 0, 128, 128, 14);
   core.addColorStop(0, 'rgba(255,255,255,1)');
-  core.addColorStop(0.45, 'rgba(255,255,255,0.7)');
+  core.addColorStop(0.5, 'rgba(255,255,255,0.85)');
   core.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = core;
-  g.beginPath(); g.arc(128, 128, 16, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(128, 128, 14, 0, Math.PI * 2); g.fill();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -2221,6 +2230,8 @@ function makeStarGlintTexture() {
 const nameGlints = [];
 const _gN = new THREE.Vector3(), _gV = new THREE.Vector3(), _gR = new THREE.Vector3(), _gP = new THREE.Vector3();
 const _gL = new THREE.Vector3(-0.58, 0.74, 0.33).normalize();
+const _gView = new THREE.Vector3(0, 0, 1);
+const lightDir = new THREE.Vector3(-0.7, 0.75, 0.55).normalize();
 const _gNM = new THREE.Matrix3();
 function addNameGlints(root) {
   const front = root.getObjectByName('name-letters');
@@ -2235,52 +2246,102 @@ function addNameGlints(root) {
     v.fromBufferAttribute(pos, i).applyMatrix4(toRoot);
     n.fromBufferAttribute(nor, i).applyMatrix3(nm).normalize();
     const tilt = Math.acos(Math.min(1, Math.max(-1, n.z))) * 180 / Math.PI;
-    if (tilt < 35 || tilt > 55 || v.z < 0.01) continue;
-    cand.push({ x: v.x, y: v.y, z: v.z, nx: n.x, ny: n.y, nz: n.z });
+    // Inner bevel shoulder, where the highlight can line up with the camera.
+    if (tilt < 12 || tilt > 28 || v.z < 0.01) continue;
+    // Rank by the same highlight term used at runtime, with the charm facing the camera.
+    _gR.copy(lightDir).negate().reflect(n);
+    const spec = Math.pow(Math.max(0, _gR.dot(_gView)), 24);
+    cand.push({ x: v.x, y: v.y, z: v.z, nx: n.x, ny: n.y, nz: n.z, spec });
   }
-  // Deterministic spread: walk a shuffled list and keep points at least 0.05 apart.
-  let seed = 17;
-  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  for (let i = cand.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = cand[i]; cand[i] = cand[j]; cand[j] = t; }
+  // One strong highlight per vertical band so the stars cover the whole word
+  // and the twinkle term can actually rise and fall as the charm swings.
+  let topY = -Infinity, botY = Infinity;
+  for (const p of cand) { topY = Math.max(topY, p.y); botY = Math.min(botY, p.y); }
   const picked = [];
-  for (const p of cand) {
-    if (picked.length >= 10) break;
-    if (picked.some(q => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.05)) continue;
-    picked.push(p);
+  const bands = 10;
+  for (let b = 0; b < bands; b++) {
+    const y0 = botY + (topY - botY) * (b / bands);
+    const y1 = botY + (topY - botY) * ((b + 1) / bands);
+    let best = null;
+    for (const p of cand) {
+      if (p.y < y0 || (b < bands - 1 ? p.y >= y1 : p.y > y1)) continue;
+      if (picked.some(q => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.04)) continue;
+      if (!best || p.spec > best.spec) best = p;
+    }
+    if (best) picked.push(best);
   }
-  picked.sort((a, b) => b.y - a.y);
   const map = makeStarGlintTexture();
   const tint = new THREE.Color(0xffffff).lerp(new THREE.Color(NAME_BLUE), 0.05);
-  picked.forEach((p, i) => {
+  const ranked = picked.map((p, i) => ({ p, i, face: p.nx * lightDir.x + p.ny * lightDir.y + p.nz * lightDir.z }));
+  ranked.sort((a, b) => b.face - a.face);
+  const always = new Set(ranked.slice(0, 4).map(r => r.i));
+  const makeSprite = (base, floor, pulse) => {
     const mat = new THREE.SpriteMaterial({
-      map, color: tint, blending: THREE.AdditiveBlending,
-      depthWrite: false, depthTest: true, transparent: true, sizeAttenuation: true
+      map, color: tint, blending: THREE.NormalBlending,
+      depthWrite: false, depthTest: true, transparent: true, sizeAttenuation: true, toneMapped: false
     });
     const sprite = new THREE.Sprite(mat);
     sprite.name = 'name-glint';
-    sprite.position.set(p.x + p.nx * 0.004, p.y + p.ny * 0.004, p.z + p.nz * 0.004 + 0.012);
-    const base = 0.05 * (0.7 + 0.6 * ((i * 0.37) % 1));
+    sprite.renderOrder = 10;
     sprite.scale.set(base, base, 1);
-    sprite.userData.glint = { nx: p.nx, ny: p.ny, nz: p.nz, base, phase: i * 0.7, floor: i < 2 ? 0.6 : 0 };
-    root.add(sprite);
+    sprite.userData.glint = { base, floor, pulse, phase: nameGlints.length * 0.7, s: 0 };
+    scene.add(sprite);
     nameGlints.push(sprite);
+    return sprite;
+  };
+  picked.forEach((p, i) => {
+    const anchor = new THREE.Object3D();
+    anchor.name = 'name-glint-anchor';
+    anchor.position.set(p.x, p.y, p.z);
+    root.add(anchor);
+    const on = always.has(i);
+    const sprite = makeSprite(on ? 0.09 * 1.2 : 0.09, on ? 0.9 : 0, false);
+    sprite.userData.glint.anchor = anchor;
+    sprite.userData.glint.nx = p.nx;
+    sprite.userData.glint.ny = p.ny;
+    sprite.userData.glint.nz = p.nz;
   });
-  console.log('name glints', { candidates: cand.length, placed: picked.length });
+  // Big signature glint on the top-left bevel of the E, which sits at the top of the charm.
+  const eBand = topY - 0.22 * (topY - botY);
+  let ePick = null;
+  for (const p of cand) {
+    if (p.y < eBand) continue;
+    if (!ePick || p.x < ePick.x - 1e-4 || (Math.abs(p.x - ePick.x) < 0.01 && p.y > ePick.y)) ePick = p;
+  }
+  if (ePick) {
+    const anchor = new THREE.Object3D();
+    anchor.name = 'name-glint-anchor';
+    anchor.position.set(ePick.x, ePick.y, ePick.z);
+    root.add(anchor);
+    const sprite = makeSprite(0.14, 1, true);
+    sprite.userData.glint.anchor = anchor;
+    sprite.userData.glint.nx = ePick.nx;
+    sprite.userData.glint.ny = ePick.ny;
+    sprite.userData.glint.nz = ePick.nz;
+  }
+  console.log('name glints', { candidates: cand.length, placed: picked.length, big: !!ePick });
 }
+const _gLight = new THREE.Vector3(-0.9, 3.1, 1.8);
+const _gA = new THREE.Vector3();
 function updateNameGlints(now) {
   if (!nameGlints.length) return;
   const t = now * 0.001;
   for (const sprite of nameGlints) {
     const g = sprite.userData.glint;
-    sprite.parent.updateWorldMatrix(true, false);
-    _gNM.getNormalMatrix(sprite.parent.matrixWorld);
+    const anchor = g.anchor;
+    anchor.updateWorldMatrix(true, false);
+    anchor.getWorldPosition(_gA);
+    _gNM.getNormalMatrix(anchor.matrixWorld);
     _gN.set(g.nx, g.ny, g.nz).applyMatrix3(_gNM).normalize();
-    sprite.getWorldPosition(_gP);
-    _gV.copy(camera.position).sub(_gP).normalize();
+    sprite.position.copy(_gA).addScaledVector(_gN, 0.012);
+    _gV.copy(camera.position).sub(sprite.position).normalize();
+    _gL.copy(_gLight).sub(sprite.position).normalize();
     _gR.copy(_gL).negate().reflect(_gN);
     const s = Math.pow(Math.max(0, _gR.dot(_gV)), 24);
-    sprite.material.opacity = Math.min(1, Math.max(g.floor, Math.min(1, 0.15 + 1.4 * s)));
-    const sc = Math.max(g.floor ? g.base : 0, g.base * (0.6 + 0.9 * s));
+    g.s = s;
+    sprite.material.opacity = Math.min(1, Math.max(g.floor, Math.min(1, 0.25 + 1.4 * s)));
+    let sc = g.base * (0.75 + 0.55 * s);
+    if (g.pulse) sc = g.base * (0.95 + 0.15 * Math.sin(t * Math.PI * 2 / 1.5));
     sprite.scale.set(sc, sc, 1);
     sprite.material.rotation = g.phase + t * 0.2;
   }
