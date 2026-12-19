@@ -1631,12 +1631,12 @@ const KEY_OLD_VOL = 0.2 * 0.54 * 0.04;
 const KEY_ACRYLIC = {
   color: 0xffffff, transmission: 1,
   thickness: 0.06,                      // key-local units (the key's core depth); the mesh scale makes it world thickness
-  ior: 1.49, roughness: 0.03, metalness: 0,
+  ior: 1.49, roughness: 0.06, metalness: 0,
   clearcoat: 1, clearcoatRoughness: 0.02,
-  attenuationColor: 0xf4f8ff, attenuationDistance: 1.5,
-  specularIntensity: 1, envMapIntensity: 2.2
+  attenuationColor: 0xeef4ff, attenuationDistance: 1.5,
+  specularIntensity: 1, envMapIntensity: 0.8
 };
-const KEY_RIM = { color: 0xffffff, strength: 0.35, power: 2.2 };   // milky fresnel edge
+const KEY_RIM = { color: 0xffffff, strength: 0.3, power: 2.2 };   // milky fresnel edge
 const KEY_GLINT = { strength: 0.9, power: 6 };   // sharp white highlight where the bevel turns away from the camera
 const KEY_CLEAR = 0.3;                  // face opacity over empty background: lower = more see-through (0.5 was the default)
 const KEY_BEVEL = 0.008;                // bevel size and thickness
@@ -2153,10 +2153,144 @@ async function loadNameFont() {
   }
   throw last;
 }
+// Studio reflections for the name charm only. scene.environment stays the shared room.
+function makeNameStudioEnv() {
+  const envScene = new THREE.Scene();
+  const roomGeo = new THREE.SphereGeometry(6, 32, 20);
+  const roomPos = roomGeo.attributes.position;
+  const roomCol = new Float32Array(roomPos.count * 3);
+  for (let i = 0; i < roomPos.count; i++) {
+    const t = (roomPos.getY(i) / 6 + 1) * 0.5;
+    const g = 0.10 + t * 0.36;
+    roomCol[i * 3] = g; roomCol[i * 3 + 1] = g; roomCol[i * 3 + 2] = g * 1.03;
+  }
+  roomGeo.setAttribute('color', new THREE.BufferAttribute(roomCol, 3));
+  envScene.add(new THREE.Mesh(roomGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  const panel = (w, h, rgb, x, y, z) => {
+    const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    mat.color.setRGB(rgb[0], rgb[1], rgb[2]);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    mesh.position.set(x, y, z);
+    mesh.lookAt(0, 0, 0);
+    envScene.add(mesh);
+  };
+  panel(3.4, 2.3, [7.5, 7.5, 7.8], -2.6, 2.4, 2.4);     // big softbox, upper left
+  panel(0.16, 3.6, [9, 9, 9.4], 3.3, 0.3, 1.1);          // long thin strip, right
+  panel(0.65, 0.4, [8, 8, 8.2], 0.2, 3.5, 1.2);          // small high panel
+  panel(1.5, 0.85, [4.6, 3.8, 2.9], -0.3, -2.3, 2.2);    // low warm-white card
+  panel(1.4, 1.0, [2.4, 2.4, 2.6], 1.5, 1.2, -2.6);      // dim fill so the dark side is not black
+  const tex = pmrem.fromScene(envScene, 0.02).texture;
+  envScene.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+  return tex;
+}
+function makeStarGlintTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 256, 256);
+  const ray = (angle, len, halfW) => {
+    g.save();
+    g.translate(128, 128);
+    g.rotate(angle);
+    const grad = g.createLinearGradient(0, 0, len, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(0, -halfW);
+    g.lineTo(len, 0);
+    g.lineTo(0, halfW);
+    g.closePath();
+    g.fill();
+    g.restore();
+  };
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 126, 3.2);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 45, 2.2);
+  const core = g.createRadialGradient(128, 128, 0, 128, 128, 16);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.45, 'rgba(255,255,255,0.7)');
+  core.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = core;
+  g.beginPath(); g.arc(128, 128, 16, 0, Math.PI * 2); g.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+const nameGlints = [];
+const _gN = new THREE.Vector3(), _gV = new THREE.Vector3(), _gR = new THREE.Vector3(), _gP = new THREE.Vector3();
+const _gL = new THREE.Vector3(-0.58, 0.74, 0.33).normalize();
+const _gNM = new THREE.Matrix3();
+function addNameGlints(root) {
+  const front = root.getObjectByName('name-letters');
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const toRoot = new THREE.Matrix4().multiplyMatrices(inv, front.matrixWorld);
+  const nm = new THREE.Matrix3().getNormalMatrix(toRoot);
+  const pos = front.geometry.attributes.position, nor = front.geometry.attributes.normal;
+  const v = new THREE.Vector3(), n = new THREE.Vector3();
+  const cand = [];
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(toRoot);
+    n.fromBufferAttribute(nor, i).applyMatrix3(nm).normalize();
+    const tilt = Math.acos(Math.min(1, Math.max(-1, n.z))) * 180 / Math.PI;
+    if (tilt < 35 || tilt > 55 || v.z < 0.01) continue;
+    cand.push({ x: v.x, y: v.y, z: v.z, nx: n.x, ny: n.y, nz: n.z });
+  }
+  // Deterministic spread: walk a shuffled list and keep points at least 0.05 apart.
+  let seed = 17;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = cand.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = cand[i]; cand[i] = cand[j]; cand[j] = t; }
+  const picked = [];
+  for (const p of cand) {
+    if (picked.length >= 10) break;
+    if (picked.some(q => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.05)) continue;
+    picked.push(p);
+  }
+  picked.sort((a, b) => b.y - a.y);
+  const map = makeStarGlintTexture();
+  const tint = new THREE.Color(0xffffff).lerp(new THREE.Color(NAME_BLUE), 0.05);
+  picked.forEach((p, i) => {
+    const mat = new THREE.SpriteMaterial({
+      map, color: tint, blending: THREE.AdditiveBlending,
+      depthWrite: false, depthTest: true, transparent: true, sizeAttenuation: true
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.name = 'name-glint';
+    sprite.position.set(p.x + p.nx * 0.004, p.y + p.ny * 0.004, p.z + p.nz * 0.004 + 0.012);
+    const base = 0.05 * (0.7 + 0.6 * ((i * 0.37) % 1));
+    sprite.scale.set(base, base, 1);
+    sprite.userData.glint = { nx: p.nx, ny: p.ny, nz: p.nz, base, phase: i * 0.7, floor: i < 2 ? 0.6 : 0 };
+    root.add(sprite);
+    nameGlints.push(sprite);
+  });
+  console.log('name glints', { candidates: cand.length, placed: picked.length });
+}
+function updateNameGlints(now) {
+  if (!nameGlints.length) return;
+  const t = now * 0.001;
+  for (const sprite of nameGlints) {
+    const g = sprite.userData.glint;
+    sprite.parent.updateWorldMatrix(true, false);
+    _gNM.getNormalMatrix(sprite.parent.matrixWorld);
+    _gN.set(g.nx, g.ny, g.nz).applyMatrix3(_gNM).normalize();
+    sprite.getWorldPosition(_gP);
+    _gV.copy(camera.position).sub(_gP).normalize();
+    _gR.copy(_gL).negate().reflect(_gN);
+    const s = Math.pow(Math.max(0, _gR.dot(_gV)), 24);
+    sprite.material.opacity = Math.min(1, Math.max(g.floor, Math.min(1, 0.15 + 1.4 * s)));
+    const sc = Math.max(g.floor ? g.base : 0, g.base * (0.6 + 0.9 * s));
+    sprite.scale.set(sc, sc, 1);
+    sprite.material.rotation = g.phase + t * 0.2;
+  }
+}
 function buildNameCharm() {
   const mat = new THREE.MeshPhysicalMaterial({
-    color: NAME_BLUE, roughness: 0.28, metalness: 0,
-    clearcoat: 1, clearcoatRoughness: 0.12, envMapIntensity: 1
+    color: NAME_BLUE, metalness: 0.85, roughness: 0.14,
+    clearcoat: 0.6, clearcoatRoughness: 0.05,
+    emissive: NAME_BLUE, emissiveIntensity: 0.05,
+    envMap: makeNameStudioEnv(), envMapIntensity: 1.6
   });
   const capGeo = new TextGeometry('E', { font: nameFont, size: 1, depth: 0, curveSegments: 8, bevelEnabled: false });
   capGeo.computeBoundingBox();
@@ -2294,6 +2428,7 @@ function buildNameCharm() {
   console.log('name charm height before', layout.heightBefore, 'after', layout.heightAfter, 'letter/key', layout.ratio, 'NAME_SCALE', NAME_SCALE);
   console.log('name depth', JSON.stringify({ capHeight: layout.capH, ...layout.depth }));
   root.userData.layout = layout;
+  addNameGlints(root);
   const colliders = (RA) => bars.map(b => RA.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z));
   return { group: root, colliders };
 }
@@ -3310,11 +3445,12 @@ renderer.setAnimationLoop(now => {
   }
   earbuds.updateCords();
   updateEggLinks();
+  updateNameGlints(now);
   renderer.render(scene, camera);
 });
 
 // Debug / test hook
-window.__kc = { camera, world, parts, CFG, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, get figure() { return figureMeta; }, get keyChain() { return keyChainMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); renderer.render(scene, camera); },
+window.__kc = { camera, world, parts, CFG, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, get figure() { return figureMeta; }, get keyChain() { return keyChainMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); updateNameGlints(performance.now()); renderer.render(scene, camera); },
                 setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
 </script>
 </body>
