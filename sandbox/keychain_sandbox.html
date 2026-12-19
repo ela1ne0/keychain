@@ -2205,23 +2205,23 @@ function makeStarGlintTexture() {
     g.fill();
     g.restore();
   };
-  const edge = ['rgba(150,162,186,0.55)', 'rgba(150,162,186,0.22)', 'rgba(150,162,186,0)'];
-  const white = ['rgba(255,255,255,1)', 'rgba(255,255,255,0.7)', 'rgba(255,255,255,0)'];
-  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 88, 3.8, edge);
-  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 32, 2.6, edge);
-  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 88, 1.7, white);
-  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 32, 1.1, white);
-  const halo = g.createRadialGradient(128, 128, 0, 128, 128, 16);
-  halo.addColorStop(0, 'rgba(150,162,186,0.45)');
-  halo.addColorStop(1, 'rgba(150,162,186,0)');
+  const edge = ['rgba(40,52,88,0.9)', 'rgba(70,84,120,0.4)', 'rgba(70,84,120,0)'];
+  const white = ['rgba(255,255,255,1)', 'rgba(255,255,255,0.9)', 'rgba(255,255,255,0)'];
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 122, 6.4, edge);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 48, 4.2, edge);
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 122, 3.2, white);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 48, 2.1, white);
+  const halo = g.createRadialGradient(128, 128, 0, 128, 128, 20);
+  halo.addColorStop(0, 'rgba(70,84,120,0.5)');
+  halo.addColorStop(1, 'rgba(70,84,120,0)');
   g.fillStyle = halo;
-  g.beginPath(); g.arc(128, 128, 16, 0, Math.PI * 2); g.fill();
-  const core = g.createRadialGradient(128, 128, 0, 128, 128, 10);
+  g.beginPath(); g.arc(128, 128, 20, 0, Math.PI * 2); g.fill();
+  const core = g.createRadialGradient(128, 128, 0, 128, 128, 14);
   core.addColorStop(0, 'rgba(255,255,255,1)');
-  core.addColorStop(0.5, 'rgba(255,255,255,0.85)');
+  core.addColorStop(0.5, 'rgba(255,255,255,0.9)');
   core.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = core;
-  g.beginPath(); g.arc(128, 128, 10, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(128, 128, 14, 0, Math.PI * 2); g.fill();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -2233,14 +2233,49 @@ const _gL = new THREE.Vector3(-0.58, 0.74, 0.33).normalize();
 const _gView = new THREE.Vector3(0, 0, 1);
 const lightDir = new THREE.Vector3(-0.7, 0.75, 0.55).normalize();
 const _gNM = new THREE.Matrix3();
-const GLINT_SIZE = 0.06;
-const GLINT_MAX_OPACITY = 0.7;
+const GLINT_SIZE = 0.18;
+const GLINT_MAX_OPACITY = 0.9;
 const GLINT_ANG_SCALE = 0.35;
 const GLINT_LIN_SCALE = 0.5;
+const GLINT_THRESH_MIN = 0.05;
+const GLINT_THRESH_SPAN = 0.25;
 const nameLetterMeshes = [];
 let nameGlintBody = null;
 let motionEnergy = 0, hover = 0, hoverTarget = 0, glintsHidden = true, glintClock = 0;
 let glintMotionEnergy = 0, glintHover = 0;
+function glintDebugRequested() {
+  if (new URLSearchParams(location.search).get('debug') === 'glints') return true;
+  return /(?:^|[?#&])debug=glints(?:&|$)/.test(location.hash);
+}
+let glintDebugOn = glintDebugRequested();
+let glintERaw = 0, glintAng = 0, glintLin = 0, glintBodyName = 'none';
+let glintBodyHandle = 'none', glintLogAt = 0, lastHoverOn = false;
+const glintTint = new THREE.Color(0xffffff);
+const glintHud = document.createElement('div');
+glintHud.id = 'glint-debug';
+glintHud.style.cssText = 'position:fixed;top:64px;left:12px;z-index:5;display:none;white-space:pre;background:rgba(255,255,255,.82);padding:8px 10px;border-radius:8px;font:12px/1.35 ui-monospace,Menlo,monospace;pointer-events:none';
+document.body.appendChild(glintHud);
+function setGlintDebug(on) {
+  glintDebugOn = on;
+  glintHud.style.display = on ? 'block' : 'none';
+  for (const sprite of nameGlints) {
+    const mat = sprite.material;
+    if (on) {
+      mat.color.set(0xff00ff);
+      mat.opacity = 1;
+      mat.depthTest = false;
+      mat.toneMapped = false;
+      sprite.renderOrder = 999;
+      sprite.scale.set(0.15, 0.15, 1);
+      sprite.visible = true;
+    } else {
+      mat.color.copy(glintTint);
+      mat.depthTest = true;
+      mat.toneMapped = false;
+      sprite.renderOrder = 10;
+    }
+  }
+}
 function addNameGlints(root) {
   const front = root.getObjectByName('name-letters');
   root.updateMatrixWorld(true);
@@ -2279,7 +2314,8 @@ function addNameGlints(root) {
     if (best) picked.push(best);
   }
   const map = makeStarGlintTexture();
-  const tint = new THREE.Color(0xffffff).lerp(new THREE.Color(NAME_BLUE), 0.05);
+  const tint = new THREE.Color(0xffffff);
+  glintTint.copy(tint);
   nameLetterMeshes.length = 0;
   const frontMesh = root.getObjectByName('name-letters');
   const backMesh = root.getObjectByName('name-letters-back');
@@ -2298,7 +2334,7 @@ function addNameGlints(root) {
     sprite.visible = false;
     sprite.userData.glint = {
       base, phase: nameGlints.length * 0.7, s: 0, sPrev: 0,
-      thresh: 0.1 + Math.random() * 0.4
+      thresh: GLINT_THRESH_MIN + Math.random() * GLINT_THRESH_SPAN
     };
     scene.add(sprite);
     nameGlints.push(sprite);
@@ -2316,29 +2352,83 @@ function addNameGlints(root) {
     sprite.userData.glint.nz = p.nz;
   });
   console.log('name glints', { candidates: cand.length, placed: picked.length });
+  if (glintDebugOn) setGlintDebug(true);
 }
 const _gLight = new THREE.Vector3(-0.9, 3.1, 1.8);
 const _gA = new THREE.Vector3();
+function placeNameGlint(sprite) {
+  const g = sprite.userData.glint;
+  const anchor = g.anchor;
+  anchor.updateWorldMatrix(true, false);
+  anchor.getWorldPosition(_gA);
+  _gNM.getNormalMatrix(anchor.matrixWorld);
+  _gN.set(g.nx, g.ny, g.nz).applyMatrix3(_gNM).normalize();
+  sprite.position.copy(_gA).addScaledVector(_gN, 0.012);
+}
+function updateGlintHud() {
+  if (!glintDebugOn) return;
+  let visible = 0, maxO = 0;
+  for (const sprite of nameGlints) {
+    if (sprite.visible && sprite.material.opacity > 0.01) visible++;
+    if (sprite.material.opacity > maxO) maxO = sprite.material.opacity;
+  }
+  glintHud.textContent =
+    `motionEnergy ${motionEnergy.toFixed(3)}\nhover ${hover.toFixed(3)}\ne_raw ${glintERaw.toFixed(3)}\n` +
+    `|angVel| ${glintAng.toFixed(3)}\n|linVel| ${glintLin.toFixed(3)}\n` +
+    `visible ${visible}/${nameGlints.length}\nmaxOpacity ${maxO.toFixed(3)}\nbody ${glintBodyName}`;
+}
 function updateNameGlints(now) {
   if (!nameGlints.length) return;
   const dt = glintClock ? Math.min(0.1, Math.max(0.001, (now - glintClock) * 0.001)) : 1 / 60;
   glintClock = now;
   if (!nameGlintBody) {
     const part = parts.find(p => p.name === 'capsule');
-    if (part) nameGlintBody = part.body;
+    if (part) {
+      nameGlintBody = part.body;
+      glintBodyName = part.name;
+      glintBodyHandle = String(part.body.handle);
+      if (glintDebugOn) console.log('glint body', glintBodyName, glintBodyHandle);
+    }
   }
   let eRaw = 0;
+  glintAng = 0; glintLin = 0;
   if (nameGlintBody) {
     const w = nameGlintBody.angvel(), v = nameGlintBody.linvel();
-    eRaw = Math.min(1, Math.hypot(w.x, w.y, w.z) * GLINT_ANG_SCALE + Math.hypot(v.x, v.y, v.z) * GLINT_LIN_SCALE);
+    glintAng = Math.hypot(w.x, w.y, w.z);
+    glintLin = Math.hypot(v.x, v.y, v.z);
+    eRaw = Math.min(1, glintAng * GLINT_ANG_SCALE + glintLin * GLINT_LIN_SCALE);
   }
+  glintERaw = eRaw;
   const motionTau = eRaw > motionEnergy ? 0.08 : 0.6;
   motionEnergy += (eRaw - motionEnergy) * (1 - Math.exp(-dt / motionTau));
-  const hoverTau = hoverTarget > hover ? 0.08 : 0.5;
+  const hoverTau = hoverTarget > hover ? 0.03 : 0.5;
   hover += (hoverTarget - hover) * (1 - Math.exp(-dt / hoverTau));
   const energy = Math.max(motionEnergy, hover);
   glintMotionEnergy = motionEnergy;
   glintHover = hover;
+  if (glintDebugOn) {
+    for (const sprite of nameGlints) {
+      placeNameGlint(sprite);
+      const g = sprite.userData.glint;
+      _gV.copy(camera.position).sub(sprite.position).normalize();
+      _gL.copy(_gLight).sub(sprite.position).normalize();
+      _gR.copy(_gL).negate().reflect(_gN);
+      g.s = Math.pow(Math.max(0, _gR.dot(_gV)), 24);
+      sprite.material.color.set(0xff00ff);
+      sprite.material.opacity = 1;
+      sprite.material.depthTest = false;
+      sprite.material.toneMapped = false;
+      sprite.renderOrder = 999;
+      sprite.scale.set(0.15, 0.15, 1);
+      sprite.visible = true;
+    }
+    if (now - glintLogAt > 400) {
+      glintLogAt = now;
+      console.log('glint debug', { body: glintBodyName, handle: glintBodyHandle, ang: +glintAng.toFixed(3), lin: +glintLin.toFixed(3), eRaw: +eRaw.toFixed(3), motionEnergy: +motionEnergy.toFixed(3), hover: +hover.toFixed(3), s: nameGlints.map(s => +(s.userData.glint.s || 0).toFixed(3)) });
+    }
+    updateGlintHud();
+    return;
+  }
   if (energy < 0.05) {
     if (!glintsHidden) {
       for (let i = 0; i < nameGlints.length; i++) {
@@ -2380,6 +2470,11 @@ function updateNameGlints(now) {
     sprite.material.rotation = g.phase + t * 0.2;
     sprite.visible = sprite.material.opacity > 0.01;
   }
+  if (glintDebugOn && now - glintLogAt > 400) {
+    glintLogAt = now;
+    console.log('glint s', nameGlints.map(s => +(s.userData.glint.s || 0).toFixed(3)).join(','));
+  }
+  updateGlintHud();
 }
 function buildNameCharm() {
   const mat = new THREE.MeshPhysicalMaterial({
@@ -3314,10 +3409,32 @@ addEventListener('pointermove', e => {
   const now = performance.now();
   if (now - lastHoverRay >= 1000 / 30) {
     lastHoverRay = now;
-    hoverTarget = nameLetterMeshes.length && ray.intersectObjects(nameLetterMeshes, false).length ? 0.7 : 0;
+    const hits = nameLetterMeshes.length ? ray.intersectObjects(nameLetterMeshes, false) : [];
+    hoverTarget = hits.length ? 0.7 : 0;
+    const on = hoverTarget > 0;
+    if (glintDebugOn) console.log('glint hover hit', hits[0]?.object?.name || 'none');
+    if (on !== lastHoverOn) {
+      lastHoverOn = on;
+      console.log(on ? 'hover on' : 'hover off');
+    }
   }
 });
-document.addEventListener('pointerleave', () => { cursorTarget.set(0, -10, 0); hoverTarget = 0; });
+renderer.domElement.addEventListener('pointermove', e => {
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const now = performance.now();
+  if (now - lastHoverRay < 1000 / 30) return;
+  lastHoverRay = now;
+  const hits = nameLetterMeshes.length ? ray.intersectObjects(nameLetterMeshes, false) : [];
+  hoverTarget = hits.length ? 0.7 : 0;
+  const on = hoverTarget > 0;
+  if (glintDebugOn) console.log('glint hover hit', hits[0]?.object?.name || 'none');
+  if (on !== lastHoverOn) {
+    lastHoverOn = on;
+    console.log(on ? 'hover on' : 'hover off');
+  }
+}, { capture: true });
+document.addEventListener('pointerleave', () => { cursorTarget.set(0, -10, 0); hoverTarget = 0; if (lastHoverOn) { lastHoverOn = false; console.log('hover off'); } });
 
 /* ------------------------------------------------------------------ *
  * 8. FIXED-STEP SIM + RECORD/REPLAY
@@ -3527,6 +3644,7 @@ addEventListener('keydown', e => {
   if (e.key === 'r' || e.key === 'R') recBtn.click();
   if (e.key === 'k' || e.key === 'K') kick();
   if (e.key === 'l' || e.key === 'L') $('live').click();
+  if (e.key === 'g' || e.key === 'G') setGlintDebug(!glintDebugOn);
 });
 
 /* ------------------------------------------------------------------ *
