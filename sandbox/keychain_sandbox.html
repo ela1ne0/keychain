@@ -2207,21 +2207,21 @@ function makeStarGlintTexture() {
   };
   const edge = ['rgba(150,162,186,0.55)', 'rgba(150,162,186,0.22)', 'rgba(150,162,186,0)'];
   const white = ['rgba(255,255,255,1)', 'rgba(255,255,255,0.7)', 'rgba(255,255,255,0)'];
-  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 126, 5.2, edge);
-  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 45, 3.6, edge);
-  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 126, 2.4, white);
-  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 45, 1.6, white);
-  const halo = g.createRadialGradient(128, 128, 0, 128, 128, 22);
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 88, 3.8, edge);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 32, 2.6, edge);
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) ray(a, 88, 1.7, white);
+  for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) ray(a, 32, 1.1, white);
+  const halo = g.createRadialGradient(128, 128, 0, 128, 128, 16);
   halo.addColorStop(0, 'rgba(150,162,186,0.45)');
   halo.addColorStop(1, 'rgba(150,162,186,0)');
   g.fillStyle = halo;
-  g.beginPath(); g.arc(128, 128, 22, 0, Math.PI * 2); g.fill();
-  const core = g.createRadialGradient(128, 128, 0, 128, 128, 14);
+  g.beginPath(); g.arc(128, 128, 16, 0, Math.PI * 2); g.fill();
+  const core = g.createRadialGradient(128, 128, 0, 128, 128, 10);
   core.addColorStop(0, 'rgba(255,255,255,1)');
   core.addColorStop(0.5, 'rgba(255,255,255,0.85)');
   core.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = core;
-  g.beginPath(); g.arc(128, 128, 14, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(128, 128, 10, 0, Math.PI * 2); g.fill();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -2233,6 +2233,14 @@ const _gL = new THREE.Vector3(-0.58, 0.74, 0.33).normalize();
 const _gView = new THREE.Vector3(0, 0, 1);
 const lightDir = new THREE.Vector3(-0.7, 0.75, 0.55).normalize();
 const _gNM = new THREE.Matrix3();
+const GLINT_SIZE = 0.06;
+const GLINT_MAX_OPACITY = 0.7;
+const GLINT_ANG_SCALE = 0.35;
+const GLINT_LIN_SCALE = 0.5;
+const nameLetterMeshes = [];
+let nameGlintBody = null;
+let motionEnergy = 0, hover = 0, hoverTarget = 0, glintsHidden = true, glintClock = 0;
+let glintMotionEnergy = 0, glintHover = 0;
 function addNameGlints(root) {
   const front = root.getObjectByName('name-letters');
   root.updateMatrixWorld(true);
@@ -2272,10 +2280,12 @@ function addNameGlints(root) {
   }
   const map = makeStarGlintTexture();
   const tint = new THREE.Color(0xffffff).lerp(new THREE.Color(NAME_BLUE), 0.05);
-  const ranked = picked.map((p, i) => ({ p, i, face: p.nx * lightDir.x + p.ny * lightDir.y + p.nz * lightDir.z }));
-  ranked.sort((a, b) => b.face - a.face);
-  const always = new Set(ranked.slice(0, 4).map(r => r.i));
-  const makeSprite = (base, floor, pulse) => {
+  nameLetterMeshes.length = 0;
+  const frontMesh = root.getObjectByName('name-letters');
+  const backMesh = root.getObjectByName('name-letters-back');
+  if (frontMesh) nameLetterMeshes.push(frontMesh);
+  if (backMesh) nameLetterMeshes.push(backMesh);
+  const makeSprite = (base) => {
     const mat = new THREE.SpriteMaterial({
       map, color: tint, blending: THREE.NormalBlending,
       depthWrite: false, depthTest: true, transparent: true, sizeAttenuation: true, toneMapped: false
@@ -2284,50 +2294,71 @@ function addNameGlints(root) {
     sprite.name = 'name-glint';
     sprite.renderOrder = 10;
     sprite.scale.set(base, base, 1);
-    sprite.userData.glint = { base, floor, pulse, phase: nameGlints.length * 0.7, s: 0 };
+    sprite.material.opacity = 0;
+    sprite.visible = false;
+    sprite.userData.glint = {
+      base, phase: nameGlints.length * 0.7, s: 0, sPrev: 0,
+      thresh: 0.1 + Math.random() * 0.4
+    };
     scene.add(sprite);
     nameGlints.push(sprite);
     return sprite;
   };
-  picked.forEach((p, i) => {
+  picked.forEach(p => {
     const anchor = new THREE.Object3D();
     anchor.name = 'name-glint-anchor';
     anchor.position.set(p.x, p.y, p.z);
     root.add(anchor);
-    const on = always.has(i);
-    const sprite = makeSprite(on ? 0.09 * 1.2 : 0.09, on ? 0.9 : 0, false);
+    const sprite = makeSprite(GLINT_SIZE);
     sprite.userData.glint.anchor = anchor;
     sprite.userData.glint.nx = p.nx;
     sprite.userData.glint.ny = p.ny;
     sprite.userData.glint.nz = p.nz;
   });
-  // Big signature glint on the top-left bevel of the E, which sits at the top of the charm.
-  const eBand = topY - 0.22 * (topY - botY);
-  let ePick = null;
-  for (const p of cand) {
-    if (p.y < eBand) continue;
-    if (!ePick || p.x < ePick.x - 1e-4 || (Math.abs(p.x - ePick.x) < 0.01 && p.y > ePick.y)) ePick = p;
-  }
-  if (ePick) {
-    const anchor = new THREE.Object3D();
-    anchor.name = 'name-glint-anchor';
-    anchor.position.set(ePick.x, ePick.y, ePick.z);
-    root.add(anchor);
-    const sprite = makeSprite(0.14, 1, true);
-    sprite.userData.glint.anchor = anchor;
-    sprite.userData.glint.nx = ePick.nx;
-    sprite.userData.glint.ny = ePick.ny;
-    sprite.userData.glint.nz = ePick.nz;
-  }
-  console.log('name glints', { candidates: cand.length, placed: picked.length, big: !!ePick });
+  console.log('name glints', { candidates: cand.length, placed: picked.length });
 }
 const _gLight = new THREE.Vector3(-0.9, 3.1, 1.8);
 const _gA = new THREE.Vector3();
 function updateNameGlints(now) {
   if (!nameGlints.length) return;
+  const dt = glintClock ? Math.min(0.1, Math.max(0.001, (now - glintClock) * 0.001)) : 1 / 60;
+  glintClock = now;
+  if (!nameGlintBody) {
+    const part = parts.find(p => p.name === 'capsule');
+    if (part) nameGlintBody = part.body;
+  }
+  let eRaw = 0;
+  if (nameGlintBody) {
+    const w = nameGlintBody.angvel(), v = nameGlintBody.linvel();
+    eRaw = Math.min(1, Math.hypot(w.x, w.y, w.z) * GLINT_ANG_SCALE + Math.hypot(v.x, v.y, v.z) * GLINT_LIN_SCALE);
+  }
+  const motionTau = eRaw > motionEnergy ? 0.08 : 0.6;
+  motionEnergy += (eRaw - motionEnergy) * (1 - Math.exp(-dt / motionTau));
+  const hoverTau = hoverTarget > hover ? 0.08 : 0.5;
+  hover += (hoverTarget - hover) * (1 - Math.exp(-dt / hoverTau));
+  const energy = Math.max(motionEnergy, hover);
+  glintMotionEnergy = motionEnergy;
+  glintHover = hover;
+  if (energy < 0.05) {
+    if (!glintsHidden) {
+      for (let i = 0; i < nameGlints.length; i++) {
+        nameGlints[i].material.opacity = 0;
+        nameGlints[i].visible = false;
+      }
+      glintsHidden = true;
+    }
+    return;
+  }
+  glintsHidden = false;
   const t = now * 0.001;
-  for (const sprite of nameGlints) {
+  for (let i = 0; i < nameGlints.length; i++) {
+    const sprite = nameGlints[i];
     const g = sprite.userData.glint;
+    if (energy <= g.thresh) {
+      sprite.material.opacity = 0;
+      sprite.visible = false;
+      continue;
+    }
     const anchor = g.anchor;
     anchor.updateWorldMatrix(true, false);
     anchor.getWorldPosition(_gA);
@@ -2338,12 +2369,16 @@ function updateNameGlints(now) {
     _gL.copy(_gLight).sub(sprite.position).normalize();
     _gR.copy(_gL).negate().reflect(_gN);
     const s = Math.pow(Math.max(0, _gR.dot(_gV)), 24);
+    const flash = Math.min(1, Math.max(0, (s - g.sPrev) / dt * 0.08));
+    g.sPrev = s;
     g.s = s;
-    sprite.material.opacity = Math.min(1, Math.max(g.floor, Math.min(1, 0.25 + 1.4 * s)));
-    let sc = g.base * (0.75 + 0.55 * s);
-    if (g.pulse) sc = g.base * (0.95 + 0.15 * Math.sin(t * Math.PI * 2 / 1.5));
+    let opacity = GLINT_MAX_OPACITY * energy * (0.2 + 1.3 * s);
+    opacity += GLINT_MAX_OPACITY * flash * energy;
+    sprite.material.opacity = Math.min(GLINT_MAX_OPACITY, Math.max(0, opacity));
+    const sc = g.base * (0.6 + 0.8 * s);
     sprite.scale.set(sc, sc, 1);
     sprite.material.rotation = g.phase + t * 0.2;
+    sprite.visible = sprite.material.opacity > 0.01;
   }
 }
 function buildNameCharm() {
@@ -3271,12 +3306,18 @@ const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 
 const ndc = new THREE.Vector2(), hit = new THREE.Vector3();
 const _cd = new THREE.Vector3();
 const cursorTarget = new THREE.Vector3(0, -10, 0), cursorPos = new THREE.Vector3(0, -10, 0);
+let lastHoverRay = 0;
 addEventListener('pointermove', e => {
   ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   if (ray.ray.intersectPlane(plane, hit)) cursorTarget.copy(hit);
+  const now = performance.now();
+  if (now - lastHoverRay >= 1000 / 30) {
+    lastHoverRay = now;
+    hoverTarget = nameLetterMeshes.length && ray.intersectObjects(nameLetterMeshes, false).length ? 0.7 : 0;
+  }
 });
-document.addEventListener('pointerleave', () => cursorTarget.set(0, -10, 0));
+document.addEventListener('pointerleave', () => { cursorTarget.set(0, -10, 0); hoverTarget = 0; });
 
 /* ------------------------------------------------------------------ *
  * 8. FIXED-STEP SIM + RECORD/REPLAY
@@ -3512,7 +3553,8 @@ renderer.setAnimationLoop(now => {
 
 // Debug / test hook
 window.__kc = { camera, world, parts, CFG, earbuds, renderer, get eggLoop() { return eggLoopMeta; }, get figure() { return figureMeta; }, get keyChain() { return keyChainMeta; }, sim: n => { for (let i = 0; i < n; i++) stepSim(); }, step: n => { for (let i = 0; i < n; i++) stepSim(); syncFromPhysics(); earbuds.updateCords(); updateEggLinks(); updateNameGlints(performance.now()); renderer.render(scene, camera); },
-                setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE };
+                setCursor: (x, y, z = 0) => { cursorTarget.set(x, y, z); }, kick, rec, startRecord, stopRecord, THREE,
+                get glintMotion() { return { motionEnergy: glintMotionEnergy, hover: glintHover, energy: Math.max(glintMotionEnergy, glintHover) }; } };
 </script>
 </body>
 </html>
