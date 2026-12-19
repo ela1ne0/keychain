@@ -1655,7 +1655,7 @@ const CAT_LINE = 0x6b4a4a;              // nose and frown
 const CAT_DEPTH_RATIO = 0.85;           // cat thickness / key thickness; the frame stands proud of it on both faces
 const CAT_HEIGHT_RATIO = 0.90;          // ear tips to base / window height
 const CAT_WIDTH_RATIO = 1.15;           // cheek to cheek / cat height
-const CAT_X_FRAC = 0.32;                // cat centre, from the window's left edge, as a fraction of window width
+const CAT_X_FRAC = 0.50;                // cat centre, from the window's left edge, as a fraction of window width. 0.50 puts it on the shaft centreline
 const CAT_EMBED = 0.015;                // base sunk this far into the bottom bar
 const CAT_TOP_GAP_MIN = 0.02;           // ear tips stay at least this far under the window top
 const CAT_EYE_RATIO = 0.16;             // eye diameter / cat width
@@ -1763,7 +1763,7 @@ function makeKeyDecals(k) {
   return [front, back];
 }
 // Low-poly cat head, built in world metres about the window centre. Straight edges only.
-// It sits on the bottom bar, left of centre, with its flat base sunk into the frame.
+// It sits on the bottom bar, centred on the shaft, with its flat base sunk into the frame.
 function makeLowPolyCat({ winW, winH, keyThick }) {
   const c = CAT_BEVEL;
   const catH = CAT_HEIGHT_RATIO * winH, catW = CAT_WIDTH_RATIO * catH;
